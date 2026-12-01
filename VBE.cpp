@@ -1,0 +1,577 @@
+// Virtual Big-Endian: encode selected C storage in big-endian order on a
+// little-endian target. The region-file syntax is documented in the README.
+//
+// The module pass encodes supported writable scalar initializers. The
+// function pass converts loads, stores and selected fixed-length copies.
+
+#include "llvm/IR/Argument.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/DataLayout.h"
+#include "llvm/IR/DiagnosticInfo.h"
+#include "llvm/IR/DerivedTypes.h"
+#include "llvm/IR/Function.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/Operator.h"
+#include "llvm/IR/PassManager.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/Passes/PassBuilder.h"
+#include "llvm/Passes/PassPlugin.h"
+#include "llvm/Support/Alignment.h"
+#include "llvm/Support/raw_ostream.h"
+#include <cstdlib>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace llvm;
+
+namespace {
+
+// 兼容旧用例：名字以 __vbe_ 开头的全局仍视为显式大端。
+static const char *kRegionPrefix = "__vbe_";
+
+// ---- 体外声明表 vbe.regions ----
+struct RegionTable {
+  bool loaded = false;
+  bool defaultBig = false; // default big/little
+  std::set<std::string> bigGlobals, bigFuncs;       // 显式大端
+  std::set<std::string> littleGlobals, littleFuncs; // 例外：小端
+  std::set<std::string> littleTypes;                // 例外：小端结构体类型（子串匹配）
+};
+
+static std::string trim(const std::string &s) {
+  size_t b = s.find_first_not_of(" \t\r\n");
+  if (b == std::string::npos)
+    return "";
+  size_t e = s.find_last_not_of(" \t\r\n");
+  return s.substr(b, e - b + 1);
+}
+
+static RegionTable &regions() {
+  static RegionTable T;
+  if (!T.loaded) {
+    T.loaded = true;
+    const char *env = std::getenv("VBE_REGIONS");
+    std::string path = env ? env : "vbe.regions";
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+      std::string t = trim(line);
+      if (t.empty() || t[0] == '#')
+        continue;
+      std::istringstream iss(t);
+      std::string kind, name;
+      if (!(iss >> kind >> name))
+        continue;
+      if (kind == "default" && name == "big")
+        T.defaultBig = true;
+      else if (kind == "default" && name == "little")
+        T.defaultBig = false;
+      else if (kind == "global")
+        T.bigGlobals.insert(name);
+      else if (kind == "func")
+        T.bigFuncs.insert(name);
+      else if (kind == "little")
+        T.littleGlobals.insert(name);
+      else if (kind == "func-little")
+        T.littleFuncs.insert(name);
+      else if (kind == "little-type")
+        T.littleTypes.insert(name);
+    }
+  }
+  return T;
+}
+
+// 返回给定访问类型应交换的整数类型；字节宽 / 指针 / 不支持的类型返回 nullptr。
+static Type *getSwapIntType(Type *Ty) {
+  if (Ty->isIntegerTy(16) || Ty->isIntegerTy(32) || Ty->isIntegerTy(64))
+    return Ty;
+  if (Ty->isFloatTy())
+    return Type::getInt32Ty(Ty->getContext());
+  if (Ty->isDoubleTy())
+    return Type::getInt64Ty(Ty->getContext());
+  return nullptr;
+}
+
+static Function *getBswapFn(Module *M, Type *IntTy) {
+  return Intrinsic::getDeclaration(M, Intrinsic::bswap, {IntTy});
+}
+
+static bool envEnabled(const char *Name) {
+  const char *Value = std::getenv(Name);
+  return Value && StringRef(Value) == "1";
+}
+
+static void reportSite(const Module &M, StringRef Symbol, StringRef Kind,
+                       StringRef Reason, uint64_t Count) {
+  if (!envEnabled("VBE_REPORT"))
+    return;
+  std::string Record;
+  raw_string_ostream OS(Record);
+  auto Field = [&](StringRef Text) {
+    for (char Ch : Text)
+      OS << ((Ch == '\t' || Ch == '\r' || Ch == '\n') ? ' ' : Ch);
+    OS << '\t';
+  };
+  OS << "VBE_REPORT\t";
+  Field(M.getSourceFileName());
+  Field(Symbol);
+  Field(Kind);
+  Field(Reason);
+  OS << Count << '\n';
+  errs() << OS.str();
+}
+
+static Constant *encodeInitializer(Constant *Initializer) {
+  if (auto *CI = dyn_cast<ConstantInt>(Initializer))
+    return ConstantInt::get(CI->getContext(), CI->getValue().byteSwap());
+  if (auto *CF = dyn_cast<ConstantFP>(Initializer)) {
+    const APFloat &Value = CF->getValueAPF();
+    APFloat Encoded(Value.getSemantics(), Value.bitcastToAPInt().byteSwap());
+    return ConstantFP::get(CF->getContext(), Encoded);
+  }
+  return nullptr;
+}
+
+class VBEInitializersPass : public PassInfoMixin<VBEInitializersPass> {
+public:
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    if (M.getDataLayout().isBigEndian()) {
+      M.getContext().emitError("VBE requires a little-endian compilation target");
+      return PreservedAnalyses::all();
+    }
+    bool Changed = false;
+    const RegionTable &T = regions();
+    for (GlobalVariable &G : M.globals()) {
+      if (G.isConstant() || !G.hasInitializer() || G.isExternallyInitialized())
+        continue;
+
+      std::string Name = G.getName().str();
+      bool ExplicitBig = G.getName().startswith(kRegionPrefix) ||
+                         T.bigGlobals.count(Name);
+      if (T.littleGlobals.count(Name) || !(ExplicitBig || T.defaultBig))
+        continue;
+
+      Constant *Init = G.getInitializer();
+      if (Init->isNullValue())
+        continue;
+      if (!getSwapIntType(G.getValueType())) {
+        if (ExplicitBig && (G.getValueType()->isAggregateType() ||
+                            G.getValueType()->isVectorTy()))
+          errs() << "VBE warning: unsupported aggregate or vector initializer for @"
+                 << G.getName() << '\n';
+        continue;
+      }
+      if (Constant *Encoded = encodeInitializer(Init)) {
+        G.setInitializer(Encoded);
+        reportSite(M, G.getName(), "initializer",
+                   ExplicitBig ? "explicit-big" : "default-big", 1);
+        Changed = true;
+      } else {
+        errs() << "VBE warning: unsupported scalar initializer for @"
+               << G.getName() << '\n';
+      }
+    }
+    return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+  }
+};
+
+// 指针来源分类结果：显式大端 / 例外小端 / packed / 常量(逻辑值)。
+struct Prov {
+  bool big = false;
+  bool little = false;
+  bool packed = false;
+  bool logical = false;
+  bool known = false;
+  bool mixed = false;
+
+  bool requiresSwap() const {
+    return !(little || logical) && (big || packed || regions().defaultBig);
+  }
+
+  void merge(const Prov &Other) {
+    big |= Other.big;
+    little |= Other.little;
+    packed |= Other.packed;
+    logical |= Other.logical;
+    known |= Other.known;
+    mixed |= Other.mixed;
+  }
+};
+
+static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
+                         bool FuncLittle, Prov &out, unsigned Depth = 0) {
+  if (!V || Depth > 12)
+    return;
+  if (!Seen.insert(V).second) // 已访问过 -> 切断环
+    return;
+  auto Leave = make_scope_exit([&] { Seen.erase(V); });
+
+  // Qualifiers on the common address expression apply to every alternative.
+  auto MergePaths = [&](auto Paths) {
+    const Prov Shared = out;
+    bool BigPath = false;
+    bool LittlePath = false;
+    for (Value *Path : Paths) {
+      Prov Branch = Shared;
+      classifyProv(Path, Seen, FuncBig, FuncLittle, Branch, Depth + 1);
+      if (Branch.known) {
+        BigPath |= Branch.requiresSwap();
+        LittlePath |= !Branch.requiresSwap();
+      }
+      out.merge(Branch);
+    }
+    out.mixed |= BigPath && LittlePath;
+  };
+
+  const RegionTable &T = regions();
+
+  if (auto *G = dyn_cast<GlobalVariable>(V)) {
+    out.known = true;
+    std::string n = G->getName().str();
+    if (G->getName().startswith(kRegionPrefix) || T.bigGlobals.count(n))
+      out.big = true;
+    if (T.littleGlobals.count(n))
+      out.little = true;
+    // 常量全局是编译期逻辑值，默认不当成外部大端数据。
+    if (G->isConstant() && !T.bigGlobals.count(n))
+      out.logical = true;
+    return;
+  }
+  if (isa<Argument>(V)) {
+    if (FuncBig) {
+      out.big = true;
+      out.known = true;
+    }
+    if (FuncLittle)
+      out.little = true;
+    return;
+  }
+  // -O0 下指针形参常被 spill 到 alloca：回追被存入的值。
+  if (auto *AI = dyn_cast<AllocaInst>(V)) {
+    SmallVector<Value *, 4> Stored;
+    for (User *U : AI->users()) {
+      auto *SI = dyn_cast<StoreInst>(U);
+      if (SI && SI->getPointerOperand() == AI)
+        Stored.push_back(SI->getValueOperand());
+    }
+    if (AI->getAllocatedType()->isPointerTy())
+      MergePaths(ArrayRef<Value *>(Stored));
+    else {
+      out.known = true;
+      for (Value *StoredValue : Stored)
+        classifyProv(StoredValue, Seen, FuncBig, FuncLittle, out, Depth + 1);
+    }
+    return;
+  }
+  if (auto *GEP = dyn_cast<GEPOperator>(V)) {
+    // packed 结构体自动识别 + little-type 类型级例外。
+    if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType())) {
+      if (ST->isPacked())
+        out.packed = true;
+      StringRef sn = ST->getName();
+      if (!sn.empty()) {
+        for (const auto &pat : T.littleTypes) {
+          if (sn.contains(StringRef(pat))) {
+            out.little = true; // 宿主/配置结构体：字段访问一律不交换
+            break;
+          }
+        }
+      }
+    }
+    classifyProv(GEP->getPointerOperand(), Seen, FuncBig, FuncLittle, out,
+                 Depth + 1);
+    return;
+  }
+  if (auto *BC = dyn_cast<BitCastOperator>(V)) {
+    classifyProv(BC->getOperand(0), Seen, FuncBig, FuncLittle, out, Depth + 1);
+    return;
+  }
+  if (auto *ASC = dyn_cast<AddrSpaceCastOperator>(V)) {
+    classifyProv(ASC->getOperand(0), Seen, FuncBig, FuncLittle, out, Depth + 1);
+    return;
+  }
+  if (auto *PTI = dyn_cast<PtrToIntOperator>(V)) {
+    classifyProv(PTI->getPointerOperand(), Seen, FuncBig, FuncLittle, out,
+                 Depth + 1);
+    return;
+  }
+  if (auto *Sel = dyn_cast<SelectInst>(V)) {
+    Value *Paths[] = {Sel->getTrueValue(), Sel->getFalseValue()};
+    MergePaths(ArrayRef<Value *>(Paths));
+    return;
+  }
+  if (auto *Phi = dyn_cast<PHINode>(V)) {
+    MergePaths(Phi->incoming_values());
+    return;
+  }
+  if (auto *CE = dyn_cast<ConstantExpr>(V)) {
+    unsigned Op = CE->getOpcode();
+    if (Op == Instruction::BitCast || Op == Instruction::GetElementPtr ||
+        Op == Instruction::AddrSpaceCast || Op == Instruction::PtrToInt)
+      classifyProv(CE->getOperand(0), Seen, FuncBig, FuncLittle, out,
+                   Depth + 1);
+    return;
+  }
+  if (auto *LI = dyn_cast<LoadInst>(V)) {
+    classifyProv(LI->getPointerOperand(), Seen, FuncBig, FuncLittle, out,
+                 Depth + 1);
+    return;
+  }
+}
+
+struct AccessOrder {
+  bool Swap;
+  StringRef Reason;
+};
+
+static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
+                                 bool FuncBig, bool FuncLittle) {
+  // func-little 是“宿主交互函数”（pthread/sched/socket 等）：
+  // 整个函数按主机序处理，函数内的局部变量（如 struct sched_param）也不交换。
+  if (FuncLittle)
+    return {false, "function-little"};
+  Prov p;
+  SmallPtrSet<Value *, 16> Seen;
+  classifyProv(Ptr, Seen, FuncBig, FuncLittle, p);
+  if (p.mixed) {
+    Function &F = *Access.getFunction();
+    bool Strict = envEnabled("VBE_STRICT");
+    F.getContext().diagnose(DiagnosticInfoUnsupported(
+        F, "VBE: ambiguous byte order at a mixed-endian pointer access",
+        Access.getDebugLoc(), Strict ? DS_Error : DS_Warning));
+  }
+  if (p.little)
+    return {false, "little-exception"};
+  if (p.logical)
+    return {false, "host-constant"};
+  if (p.big)
+    return {true, "explicit-big"};
+  if (p.packed)
+    return {true, "packed-field"};
+  return regions().defaultBig ? AccessOrder{true, "default-big"}
+                              : AccessOrder{false, "default-little"};
+}
+
+// 推断定长 memcpy 目的缓冲区的“标量元素类型”。
+// 例如 [19 x double] -> double，u32[8] -> i32；无法确定或不是可交换标量时返回空。
+static Type *getMemcpyScalarElementType(Value *Ptr, uint64_t Len,
+                                        const DataLayout &DL,
+                                        uint64_t &ElementCount) {
+  Value *Base = Ptr->stripPointerCasts();
+  Type *Ty = nullptr;
+
+  if (auto *AI = dyn_cast<AllocaInst>(Base)) {
+    Ty = AI->getAllocatedType();
+  } else if (auto *GV = dyn_cast<GlobalVariable>(Base)) {
+    Ty = GV->getValueType();
+  } else if (auto *GEP = dyn_cast<GEPOperator>(Base)) {
+    Ty = GEP->getResultElementType();
+  } else if (auto *Arg = dyn_cast<Argument>(Base)) {
+    if (Arg->getType()->isPointerTy())
+      Ty = Arg->getType()->getPointerElementType();
+  } else if (Ptr->getType()->isPointerTy()) {
+    Ty = Ptr->getType()->getPointerElementType();
+  }
+
+  // 只剥离数组维度；结构体/联合体/指针等复杂布局暂不猜测，避免误交换。
+  while (Ty && Ty->isArrayTy())
+    Ty = Ty->getArrayElementType();
+
+  if (!Ty || !getSwapIntType(Ty))
+    return nullptr;
+
+  uint64_t ElemSize = DL.getTypeStoreSize(Ty).getKnownMinSize();
+  if (ElemSize == 0 || Len % ElemSize != 0)
+    return nullptr;
+
+  ElementCount = Len / ElemSize;
+  return Ty;
+}
+
+// 对“源端序 != 目的端序”的定长 memcpy 做逐元素修正。
+// 典型场景：常量 double ref[19] 初始化到本地数组（常量是逻辑值/小端），
+// 再拷贝到大端遥测缓冲区。两边都是大端的 memcpy 不做任何处理。
+static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
+                                  bool FuncLittle) {
+  Function *Callee = CI->getCalledFunction();
+  if (!Callee || Callee->getIntrinsicID() != Intrinsic::memcpy)
+    return false;
+
+  auto *LenC = dyn_cast<ConstantInt>(CI->getArgOperand(2));
+  if (!LenC)
+    return false;
+
+  uint64_t Len = LenC->getZExtValue();
+  if (Len == 0)
+    return false;
+
+  Value *Dst = CI->getArgOperand(0);
+  Value *Src = CI->getArgOperand(1);
+  AccessOrder DstOrder = classifyAccess(*CI, Dst, FuncBig, FuncLittle);
+  AccessOrder SrcOrder = classifyAccess(*CI, Src, FuncBig, FuncLittle);
+  if (DstOrder.Swap == SrcOrder.Swap)
+    return false;
+
+  uint64_t Count = 0;
+  Type *ElemTy =
+      getMemcpyScalarElementType(Dst, Len, M->getDataLayout(), Count);
+  if (!ElemTy || Count == 0 || Count > 65536)
+    return false;
+
+  Type *IntTy = getSwapIntType(ElemTy);
+  if (!IntTy)
+    return false;
+
+  Instruction *InsertPt = CI->getNextNode();
+  if (!InsertPt)
+    return false;
+
+  IRBuilder<> B(InsertPt);
+  Function *Bswap = getBswapFn(M, IntTy);
+
+  unsigned AS = Dst->getType()->getPointerAddressSpace();
+  Value *ElemPtr = B.CreateBitCast(Dst, ElemTy->getPointerTo(AS));
+  // A packed field may provide less alignment than its scalar element type.
+  Align DstAlign = CI->getParamAlign(0).valueOrOne();
+  uint64_t ElemSize = Len / Count;
+  for (uint64_t i = 0; i < Count; ++i) {
+    Value *Ptr = B.CreateInBoundsGEP(ElemTy, ElemPtr, B.getInt64(i));
+    Align ElemAlign = commonAlignment(DstAlign, i * ElemSize);
+    Value *V = B.CreateAlignedLoad(ElemTy, Ptr, ElemAlign);
+    Value *Bits = (ElemTy == IntTy) ? V : B.CreateBitCast(V, IntTy);
+    Value *Swapped = B.CreateCall(Bswap, {Bits});
+    Value *Out =
+        (ElemTy == IntTy) ? Swapped : B.CreateBitCast(Swapped, ElemTy);
+    B.CreateAlignedStore(Out, Ptr, ElemAlign);
+  }
+
+  reportSite(*M, CI->getFunction()->getName(), "memcpy",
+             (Twine("dst=") + DstOrder.Reason + ";src=" + SrcOrder.Reason).str(),
+             Count);
+  return true;
+}
+
+class VBEFunctionPass : public PassInfoMixin<VBEFunctionPass> {
+public:
+  // Function accesses and encoded global initializers must agree even when
+  // Clang marks unoptimized functions optnone.
+  static bool isRequired() { return true; }
+
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
+    Module *M = F.getParent();
+    bool Changed = false;
+    bool FuncBig = regions().bigFuncs.count(F.getName().str()) > 0;
+    bool FuncLittle = regions().littleFuncs.count(F.getName().str()) > 0;
+    std::vector<CallInst *> Memcpys;
+
+    for (BasicBlock &BB : F) {
+      for (Instruction &I : BB) {
+        if (auto *LI = dyn_cast<LoadInst>(&I)) {
+          Type *Ty = LI->getType();
+          Type *IntTy = getSwapIntType(Ty);
+          AccessOrder Order = IntTy ? classifyAccess(I, LI->getPointerOperand(),
+                                                    FuncBig, FuncLittle)
+                                    : AccessOrder{false, {}};
+          if (Order.Swap) {
+            std::vector<User *> OldUsers;
+            for (User *U : LI->users())
+              OldUsers.push_back(U);
+
+            auto *Next = I.getNextNode(); // 非终结指令必有后继
+            if (!Next)
+              continue;
+            IRBuilder<> B(Next); // 插在 load 之后
+            Function *Bswap = getBswapFn(M, IntTy);
+            Value *Swapped = nullptr;
+            if (Ty == IntTy) {
+              Swapped = B.CreateCall(Bswap, {LI});
+            } else {
+              Value *Bits = B.CreateBitCast(LI, IntTy);
+              Value *S = B.CreateCall(Bswap, {Bits});
+              Swapped = B.CreateBitCast(S, Ty);
+            }
+            for (User *U : OldUsers)
+              U->replaceUsesOfWith(LI, Swapped);
+            reportSite(*M, F.getName(), "load", Order.Reason, 1);
+            Changed = true;
+          }
+        } else if (auto *SI = dyn_cast<StoreInst>(&I)) {
+          Value *Val = SI->getValueOperand();
+          Type *Ty = Val->getType();
+          Type *IntTy = getSwapIntType(Ty);
+          AccessOrder Order = IntTy ? classifyAccess(I, SI->getPointerOperand(),
+                                                    FuncBig, FuncLittle)
+                                    : AccessOrder{false, {}};
+          if (Order.Swap) {
+            IRBuilder<> B(&I); // 插在 store 之前
+            Function *Bswap = getBswapFn(M, IntTy);
+            Value *ToStore = nullptr;
+            if (Ty == IntTy) {
+              ToStore = B.CreateCall(Bswap, {Val});
+            } else {
+              Value *Bits = B.CreateBitCast(Val, IntTy);
+              Value *S = B.CreateCall(Bswap, {Bits});
+              ToStore = B.CreateBitCast(S, Ty);
+            }
+            SI->setOperand(0, ToStore);
+            reportSite(*M, F.getName(), "store", Order.Reason, 1);
+            Changed = true;
+          }
+        } else if (auto *CI = dyn_cast<CallInst>(&I)) {
+          Function *Callee = CI->getCalledFunction();
+          if (Callee && Callee->getIntrinsicID() == Intrinsic::memcpy)
+            Memcpys.push_back(CI);
+        }
+      }
+    }
+
+    // 单独在标量 load/store 扫描之后处理 memcpy，避免把新插入的
+    // load/store 再当作普通访问交换一次。
+    for (CallInst *CI : Memcpys) {
+      if (fixupMemcpyEndianness(CI, M, FuncBig, FuncLittle))
+        Changed = true;
+    }
+
+    return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+  }
+};
+
+static void addVBEPipeline(ModulePassManager &MPM) {
+  MPM.addPass(VBEInitializersPass());
+  MPM.addPass(createModuleToFunctionPassAdaptor(VBEFunctionPass()));
+}
+
+} // end anonymous namespace
+
+// 新 PassManager 插件注册：
+//   - opt   -load-pass-plugin VBE.so -passes=vbe   （parsing callback）
+//   - clang -fpass-plugin=VBE.so                   （pipeline 扩展点回调）
+extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo
+llvmGetPassPluginInfo() {
+  return {LLVM_PLUGIN_API_VERSION, "VBE", LLVM_VERSION_STRING,
+          [](PassBuilder &PB) {
+            PB.registerPipelineParsingCallback(
+                [](StringRef Name, ModulePassManager &MPM,
+                   ArrayRef<PassBuilder::PipelineElement>) {
+                  if (Name == "vbe") {
+                    addVBEPipeline(MPM);
+                    return true;
+                  }
+                  return false;
+                });
+            // clang -fpass-plugin 不用 -passes= 名字，必须通过扩展点把 pass
+            // 挂进默认优化流水线，否则插件被加载但从不执行。
+            PB.registerPipelineStartEPCallback(
+                [](ModulePassManager &MPM, OptimizationLevel Level) {
+                  addVBEPipeline(MPM);
+                });
+          }};
+}

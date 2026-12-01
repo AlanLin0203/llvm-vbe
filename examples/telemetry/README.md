@@ -1,0 +1,27 @@
+# Telemetry stream example
+
+This self-contained example uses three C sources, `telemetry.h`, the two named wire regions in `telemetry.regions`, and a synthetic input stream. The three translation units separate binary stream I/O, byte-ordered records and host-order application state. `wire.c` passes an unpacked command and state across the translation-unit boundary to `engine.c`.
+
+On x86-64 Linux, the plain build, the VBE build and the optional AArch64 big-endian build use the same sources. The plain x86 build is the negative control. VBE converts the big-endian record accesses, including a fixed-size copy from a native-order calibration constant into a packed reply field. The normal C struct used by the application remains native order. The use of packed structures requires GNU-compatible C extensions and 32-bit `float` and 64-bit `double` with IEEE-754 representation.
+
+## Reproducing the checks
+
+From the VBE source directory, with CMake and LLVM/Clang 14 installed:
+
+```sh
+cmake -S . -B /tmp/vbe-build -DLLVM_DIR="$(llvm-config-14 --cmakedir)"
+cmake --build /tmp/vbe-build
+python3 examples/telemetry/run.py /tmp/vbe-build/VBE.so
+```
+
+The Python runner generates a deterministic binary stream and expected responses with `struct` and the standard library's `binascii.crc_hqx`. It independently checks every reply's stored CRC and compares every byte of every reply with the expected stream. It also checks the exit status and completed response for a stream with a partial final request. The fixture covers query, sample accumulation, channel selection, checksum and magic rejection, invalid opcode, out-of-range channel, bad sample (including NaN) and accumulator overflow. Clang compiles and links at each level from `-O0` to `-O3` without LTO.
+
+Add `--cross-cc /path/to/aarch64_be-linux-musl-gcc --qemu /path/to/qemu-aarch64_be` to check an independently compiled, statically linked, big-endian reference binary. The `qemu-user` or `qemu-user-static` package can supply the emulator. Use `--opt-level=-O3 --coverage` for native source coverage (requires the matching `llvm-profdata` and `llvm-cov` and the Clang profiling runtime).
+
+To time a larger unpaced stream, combine the cross compiler and emulator options with `--opt-level=-O3 --benchmark-json /path/to/timing.json`. By default this runs one warm-up per backend and 12 alternating pairs on a single logical CPU, with 550,000 requests per process and an exact output check on each run. Process CPU time measures the child process, and wall time includes process startup and pipe I/O. The comparison includes the effects of compiler, system libraries, guest architecture and QEMU user-mode translation.
+
+Use `--opt-level=-O3 --compile-json /path/to/build-timing.json` to measure the compile-and-link cost with and without VBE. Both sides build the same three sources with Clang and the same optimization flags, including a serial compilation and link on one logical CPU. Every VBE build is checked against the fixture outside its measured interval.
+
+## Wire format
+
+Both streams are binary and consecutive records need no separator. Multibyte fields use big endian. The request fields are magic `0x544d`, sequence, 32-bit sample increment, 32-bit floating-point sample, opcode, channel and CRC-16. The reply fields are magic `0x5452`, echoed sequence, status, channel, 16-bit accepted count, 16-bit rejected count, 32-bit accumulator, last 32-bit sample, 64-bit calibration and CRC-16. The CRC covers all preceding bytes in its record and uses polynomial `0x1021`, initial state `0xffff`, no reflection and no final XOR. Query does not alter the state. Sample and channel commands increment the accepted count only on success. The two 16-bit counters wrap modulo 65,536.

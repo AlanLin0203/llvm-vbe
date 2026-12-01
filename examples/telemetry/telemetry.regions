@@ -1,0 +1,4 @@
+# Ordinary application state and library arguments use native order.
+default little
+global wire_command
+global wire_reply
