@@ -1,44 +1,39 @@
 # VBE
 
-Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endian C storage into native little-endian programs. It is intended for host-side tests of source-available software and protocol code. Device interfaces and structure layouts still need to be adapted to the host where applicable.
+Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endian C storage into native little-endian programs. It is intended for host-side tests of source-available software and protocol code. The application must already be buildable for the host, including any needed adaptations to device interfaces or data layouts.
 
-## Build on x86-64 Linux
+## Documentation
 
-Use CMake 3.20 or later, LLVM 14 development libraries and tools, Clang 14, a C++ compiler, and Python 3. For example, on Ubuntu 22.04 install `build-essential cmake llvm-14 llvm-14-dev clang-14 python3 binutils`, then run these commands from the repository root.
+- [Build guide](docs/build.md) for LLVM 14 setup, version checks and the test suite
+- [Usage and CLI](docs/usage.md) for Clang, `opt`, diagnostics and transformation reports
+- [Region file reference](docs/regions.md) for grammar, precedence and conflict handling
+- [Telemetry example](examples/telemetry/README.md) for the public byte-level replay, optional big-endian reference, coverage and performance runs
 
-```bash
+## Quick start
+
+On x86-64 Ubuntu 22.04, install CMake, a C++ toolchain, `llvm-14-dev`, `llvm-14`, `clang-14`, `llvm-14-tools` and Python 3. From the repository root:
+
+```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config-14 --cmakedir)"
 cmake --build build --parallel
-plugin="$PWD/build/VBE.so"
-for opt in -O0 -O1 -O2 -O3; do
-    python3 tests/public/run.py "$plugin" --opt-level="$opt"
-done
-VBE_REGIONS=/dev/null opt-14 -load-pass-plugin "$plugin" -passes=vbe \
-    -verify-each -S tests/public/memcpy_alignment.ll | FileCheck-14 tests/public/memcpy_alignment.ll
+python3 examples/telemetry/run.py "$PWD/build/VBE.so"
 ```
 
-The synthetic benchmark compares the generated code and CPU time of a packed-record loop against manual conversions. Run `python3 tests/public/benchmark.py "$plugin" --opt-level=-O3`. The [multi-file telemetry example](examples/telemetry/README.md) has its own build and replay instructions.
+The telemetry example checks each protocol reply against a Python oracle. For an existing application, start with `default little` and explicitly mark the required wire regions. Recompile affected translation units after adjusting rules. In CI, build the application with `VBE_STRICT=1` to reject detected mixed-order origins, then run byte-level tests. Strict checking is limited to ambiguities within the pass's analysis.
 
-## Region rules
+## Supported and unsupported constructs
 
-Set `VBE_REGIONS` to the absolute path of a region file during compilation. Load the pass with `clang-14 -fpass-plugin=/path/to/VBE.so`. For existing LLVM IR use the module pipeline `opt-14 -load-pass-plugin /path/to/VBE.so -passes=vbe`. Rebuild affected files after editing the rules.
-
-One directive is read per line. Blank lines and lines starting with `#` are skipped. A complete rule file for `tests/public/record.c` is:
-
-```text
-default big
-little host_increment
-```
-
-`default big` or `default little` sets the fallback. `global NAME` and `little NAME` select big or little endian for a global by IR symbol name. `func NAME` supplies big-endian provenance for pointer parameters. `func-little NAME` excludes the function from conversion. `little-type PATTERN` selects host order when an IR structure type name contains the pattern. Packed structure member accesses can be classified big endian. Host interfaces, shared types and constants require explicit review when adopting `default big`.
-
-`VBE_REPORT=1` writes tab-separated transformation records to the compiler's standard error stream. Each line contains the `VBE_REPORT` prefix, IR source file, function or global name, transformation kind, classification reason and count. For `memcpy` the count is the number of generated element swaps. An `initializer` record marks a compile-time rewrite. These are static transformation events before optimization. Use a serial build for a stable log. An access with detected mixed-endian pointer sources emits a warning and uses the host-order fallback by default. `VBE_STRICT=1` rejects such uses before code generation. Both settings are evaluated at compile time.
-
-Run `python3 tests/public/report.py BUILD_LOG` to summarize a captured build log. To keep path and symbol names private, share the summary rather than the raw report.
-
-## Scope
-
-Run with link-time optimization disabled. The implementation focuses on 16-, 32- and 64-bit integers and 32- and 64-bit floating-point values. Fixed-length `llvm.memcpy` conversion requires an identifiable destination scalar element type. Bitfields, arbitrary unions and aggregates, vectors, MMIO, volatile or atomic access semantics, `memmove`, `memset`, variable-length copies and inline assembly fall outside the tested contract. A region rule is an assumption about storage. Use a byte-level oracle or a verified big-endian build before relying on a converted program.
+| Construct | Scope |
+| --- | --- |
+| Scalar loads and stores | Supports `i16`, `i32`, `i64`, `float` and `double`. Byte-sized accesses require no swap. |
+| Static initializers | Encodes eligible writable scalar constants in big-endian regions. Aggregate and vector initializer encoding is unsupported. |
+| Fixed-length `llvm.memcpy` between orders | Supports identifiable destination elements of a supported scalar type, possibly in an array. The length must be a whole number of elements, with at most 65,536 elements. |
+| Copies within one order | Leaves `llvm.memcpy` unchanged when source and destination are classified in the same order. No byte swaps are inserted. |
+| General raw copies or uninitialized representation bytes | Cross-order conversion of byte buffers, padding, arbitrary layouts or uninitialized data is unsupported. The pass can leave unsupported copies unchanged. |
+| Bitfields, general union or aggregate layouts, vectors | Representation changes are outside the supported contract. A packed scalar field is a distinct case and can contribute byte-order evidence. |
+| Volatile or atomic accesses, MMIO | Device and synchronization semantics are outside the supported contract. A scalar opcode can still be transformed if its address is classified as big endian. Keep these regions in host order or separate them from the converted code. |
+| `memmove`, `memset`, inline assembly | Byte-order behavior is outside the supported contract. |
+| General interprocedural aliasing, LTO | The pass uses bounded local tracing. Keep LTO disabled for evaluated use. |
 
 ## License
 
