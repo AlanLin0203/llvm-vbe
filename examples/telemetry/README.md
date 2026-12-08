@@ -2,7 +2,7 @@
 
 This self-contained example uses three C sources, `telemetry.h`, the two named wire regions in `telemetry.regions`, and a synthetic input stream. The three translation units separate binary stream I/O, byte-ordered records and host-order application state. `wire.c` passes an unpacked command and state across the translation-unit boundary to `engine.c`.
 
-On x86-64 Linux, the plain build, the VBE build and the optional AArch64 big-endian build use the same sources. The plain x86 build is the negative control. VBE converts the big-endian record accesses, including a fixed-size copy from a native-order calibration constant into a packed reply field. The normal C struct used by the application remains native order. The use of packed structures requires GNU-compatible C extensions and 32-bit `float` and 64-bit `double` with IEEE-754 representation.
+On x86-64 Linux, the plain build, the VBE build and the manual conversion build share the same frame processing, CRC, stream I/O and application code. The optional AArch64 big-endian reference uses the same sources. The plain x86 build is the negative control. VBE converts the selected record accesses, including a fixed-size copy from a native-order calibration constant into a packed reply field. The normal C struct used by the application remains native order. The use of packed structures requires GNU-compatible C extensions and 32-bit `float` and 64-bit `double` with IEEE-754 representation.
 
 ## Reproducing the checks
 
@@ -14,7 +14,7 @@ cmake --build /tmp/vbe-build
 python3 examples/telemetry/run.py /tmp/vbe-build/VBE.so
 ```
 
-The Python runner generates a deterministic binary stream and expected responses with `struct` and the standard library's `binascii.crc_hqx`. It independently checks every reply's stored CRC and compares every byte of every reply with the expected stream. It also checks the exit status and completed response for a stream with a partial final request. The fixture covers query, sample accumulation, channel selection, checksum and magic rejection, invalid opcode, out-of-range channel, bad sample (including NaN) and accumulator overflow. Clang compiles and links at each level from `-O0` to `-O3` without LTO.
+The Python runner generates a deterministic binary stream and expected responses with `struct` and the standard library's `binascii.crc_hqx`. It independently checks every reply's stored CRC and compares every byte of every reply with the expected stream. It also checks the exit status and completed response for a stream with a partial final request. The fixture covers query, sample accumulation, channel selection, checksum and magic rejection, invalid opcode, out-of-range channel, bad sample (including NaN) and accumulator overflow. Clang compiles and links the three x86 variants at each level from `-O0` to `-O3` without LTO.
 
 Add `--cross-cc /path/to/aarch64_be-linux-musl-gcc --qemu /path/to/qemu-aarch64_be` to check an independently compiled, statically linked, big-endian reference binary. The [build guide](../../docs/build.md#optional-big-endian-reference) describes how to obtain these tools. Use `--opt-level=-O3 --coverage` for native source coverage (requires the matching `llvm-profdata` and `llvm-cov` and the Clang profiling runtime).
 
@@ -22,7 +22,16 @@ To time a larger unpaced stream, combine the cross compiler and emulator options
 
 For the native x86-64 comparison, run `python3 examples/telemetry/run.py /tmp/vbe-build/VBE.so --opt-level=-O3 --native-json /tmp/native-timing.json`. This mode uses the same Clang compiler and same binary input stream in both builds. It requires GNU `time` at `/usr/bin/time` (the `time` package on Ubuntu) to measure peak resident memory. Wall and CPU times include the measurement launcher. The runner checks the VBE output against the oracle and checks the plain build's output for length and stability. The plain build misreads the big-endian magic number and takes the rejection path. This timing comparison includes both the conversions and the difference in application work.
 
-Use `--opt-level=-O3 --compile-json /path/to/build-timing.json` to measure the compile-and-link cost with and without VBE. Both sides build the same three sources with Clang and the same optimization flags, including a serial compilation and link on one logical CPU. Every VBE build is checked against the fixture outside its measured interval.
+To compare two native builds that both pass the oracle, run:
+
+```sh
+python3 examples/telemetry/run.py /tmp/vbe-build/VBE.so \
+    --opt-level=-O3 --manual-json /tmp/manual-timing.json
+```
+
+The manual build uses the same Clang, options and three translation units, with `TELEMETRY_MANUAL_ENDIAN` enabling explicit byte swaps in `wire.c` in place of the plugin. Its 11 conversion sites comprise four request reads and seven reply writes, including the calibration field and CRC. The echoed sequence is copied as stored bytes. I/O and engine code are shared unmodified. The VBE build uses `telemetry.regions`, with two named wire regions and a function rule for the record I/O boundary. These counts describe the public example. Both variants must match the independent expected stream on each warm-up and timed run. GNU `time` supplies peak RSS. The JSON file contains paired wall time, child CPU time, peak RSS, output digests and the quartiles of within-pair VBE/manual ratios. Wall and CPU times include the same measurement launcher for both variants.
+
+Use `--opt-level=-O3 --compile-json /path/to/build-timing.json` to measure the compile-and-link cost with and without VBE. Both sides build the same three sources with Clang and the same optimization flags, including a serial compilation and link on one logical CPU. The runner checks both builds before timing and disables transformation reporting for measured VBE builds.
 
 ## Wire format
 

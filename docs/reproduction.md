@@ -8,7 +8,7 @@ The public inputs are synthetic. The telemetry and packed-record runners generat
 | Table 1, related tools | The cited papers and compiler manual support the qualitative descriptions. |
 | Tables 2–3, rule grammar and diagnostics | The rule and usage manuals document the implemented cases. Run the public checks to verify the exercised parser, diagnostic and transformation behavior. |
 | Table 4, QEMU and native VBE | The telemetry runner can repeat the comparison with a big-endian AArch64 musl GCC toolchain and QEMU user mode. The package records the paired observations and tool versions. |
-| Table 5, native execution and build timings | Use the public telemetry sources and runner. GNU time is required for peak RSS. The package records the individual pairs. |
+| Table 5, equivalent native execution and build timings | The VBE and explicit-conversion telemetry variants run the same workload and accept the same oracle. An additional plain x86 build is the unconverted control for build timings and the negative control for bytes. GNU time is required for peak RSS. The package records the individual pairs. |
 | Satellite replay (Table 6) | The article supplies aggregate results. Case sources, rule file, replay scripts, inputs, captures and case-specific oracle are restricted. The public fixtures and the standalone oracle are independent of this case. |
 
 ## Quick start
@@ -25,7 +25,7 @@ This builds a Release plugin and runs the public tests and a build-wide check of
 -O3: VBE matched 110/110 replies of 28 bytes, including CRCs. Truncated input rejected. Uninstrumented x86 differed on 110/110 replies.
 ```
 
-The scalar test should show `record/vbe: PASS matched=True` and `record/manual: PASS matched=True`. The corresponding record is 35 bytes. The plain build is an intentional byte-order mismatch control, so `record/plain: PASS matched=False` is expected. The alignment check succeeds silently. If the optional QEMU tools are supplied to the telemetry runner, it should additionally report 110 exact reference replies at each requested optimization level.
+The manual x86 telemetry variant should also match 110/110 at each level. The scalar test should show `record/vbe: PASS matched=True` and `record/manual: PASS matched=True`. The corresponding record is 35 bytes. The plain build is an intentional byte-order mismatch control, so `record/plain: PASS matched=False` is expected. The alignment check succeeds silently. The rule check reports zero misses and ambiguities for telemetry, then verifies that declaration-only and duplicate definitions are rejected. If the optional QEMU tools are supplied to the telemetry runner, it should additionally report 110 exact reference replies at each requested optimization level.
 
 If the package contains `SHA256SUMS`, run `sha256sum -c SHA256SUMS` before using its binary. For a fresh build, verify the new binary with the tests above. Its SHA-256 can differ if the toolchain, build paths or build options differ.
 
@@ -36,6 +36,7 @@ Run these commands from the same directory. Supply the paths to the optional too
 ```sh
 plugin="$PWD/build/VBE.so"
 python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --native-json native.json
+VBE_STRICT=1 python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --manual-json manual.json
 python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --compile-json build.json
 python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --benchmark-json qemu.json \
     --cross-cc /path/to/aarch64_be-linux-musl-gcc --qemu /path/to/qemu-aarch64_be
@@ -44,4 +45,4 @@ python3 tests/public/benchmark.py "$plugin" --opt-level=-O2
 python3 tests/public/benchmark.py "$plugin" --opt-level=-O3
 ```
 
-The telemetry timings default to twelve alternating pairs after warm-up. Each execution run consumes 550,000 requests. The JSON records include individual samples and first quartile, median and third quartile. The packed-record benchmark checks the same bytes for manual and VBE variants and compares the generated code. The byte checks and reported control behavior should match. Timing and memory numbers vary across hosts and tool builds. The same-input native timing includes differences in application work because the plain control rejects the request magic before CRC and command processing.
+The telemetry timings default to twelve alternating pairs after warm-up. Each execution run consumes 550,000 requests. The JSON records include individual samples and first quartile, median and third quartile. The packed-record benchmark checks the same bytes for manual and VBE variants and compares the generated code. The byte checks and reported control behavior should match. Timing and memory numbers vary across hosts and tool builds. Use the manual comparison for a workload-equivalent native timing. The optional plain comparison measures different execution paths because the unconverted build rejects the request magic before CRC and command processing.

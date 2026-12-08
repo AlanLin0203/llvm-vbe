@@ -39,3 +39,15 @@ if python3 tools/check_region_symbols.py --strict \
     exit 1
 fi
 grep -F '3 unmatched' "$ir_dir/audit.log"
+
+for unit in first second; do
+    printf '%s\n' '@local_value = internal global i16 0' >"$ir_dir/$unit.ll"
+done
+echo 'global local_value' >"$ir_dir/ambiguous.regions"
+if python3 tools/check_region_symbols.py --strict \
+    "$ir_dir/ambiguous.regions" "$ir_dir/first.ll" "$ir_dir/second.ll" >"$ir_dir/audit.log" 2>&1; then
+    printf '%s\n' 'Rule with multiple internal definitions unexpectedly passed' >&2
+    exit 1
+fi
+grep -F '0 unmatched, 1 ambiguous' "$ir_dir/audit.log"
+python3 tools/check_region_symbols.py --strict "$ir_dir/ambiguous.regions" "$ir_dir/first.ll"

@@ -32,3 +32,14 @@ jobs:
             fi
             exit 1
           fi
+      - name: Check the source archive on Linux
+        shell: bash
+        env:
+          CC: /usr/bin/gcc
+          CXX: /usr/bin/g++
+        run: |
+          export PATH="/usr/bin:$PATH"
+          archive_dir=$(mktemp -d)
+          git archive HEAD | tar -x -C "$archive_dir"
+          cd "$archive_dir"
+          bash tools/check_public.sh

@@ -21,7 +21,7 @@ The plugin warns about missing configuration, unreadable files, unknown directiv
 | Directive | Effect |
 | --- | --- |
 | `default big` or `default little` | Fallback for accesses without stronger evidence. The built-in default is `little`. |
-| `global SYMBOL` | Adds big-endian evidence for storage associated with this global and permits initializer encoding for an eligible writable scalar. The legacy `__vbe_` global prefix also adds big-endian evidence. |
+| `global SYMBOL` | Adds big-endian evidence for storage associated with this global and permits initializer encoding for an eligible scalar, including an explicitly selected read-only scalar. The legacy `__vbe_` global prefix also supplies explicit big-endian evidence. |
 | `little SYMBOL` | Assigns host order to the global. It takes precedence over `global` and the legacy prefix for that symbol. |
 | `func SYMBOL` | Adds big-endian evidence when local address tracing reaches a pointer argument. Other accesses in the function follow the usual rules. |
 | `func-little SYMBOL` | Skips conversions and mixed-pointer diagnostics for accesses in the named function. It takes precedence over `func` for the same name. Module-level global initializer encoding is separate. |
@@ -51,7 +51,7 @@ little-type-exact struct.HostConfig
 
 Access classification first exempts functions named by `func-little`. The pass then walks the address within the current LLVM function, including supported casts, `getelementptr`, selected loads and pointer spills, and alternatives joined by `select` or `phi`. At an encountered `getelementptr`, a packed structure source type supplies big-endian evidence and a matching type name supplies host-order evidence. Packedness is a heuristic about representation. Check any host-order packed records explicitly.
 
-Once the trace is available, VBE diagnoses a detected disagreement between known alternatives. It then resolves the merged evidence in this order:
+At a pointer join, VBE applies the usual classification and fallback to each traced alternative, then diagnoses disagreement. The classification priority is:
 
 1. Host-order evidence from `little`, `little-type` or `little-type-exact`.
 2. A constant global without an explicit `global` directive. Its stored value is treated as a host-order constant.
@@ -59,6 +59,6 @@ Once the trace is available, VBE diagnoses a detected disagreement between known
 4. A traced packed structure source type.
 5. The configured default.
 
-For example, a marked packed global stays host order if `little` also names it. Structure rules apply only to accesses. Global initialization uses separate logic for eligible writable scalar initializers, with `little` taking precedence over explicit big-endian markers and the default. Leaving an object big endian while marking an accessing function `func-little` can make accesses disagree with the object's storage. Reserve function exemptions for code whose affected accesses should all use host order.
+For example, a marked packed global stays host order if `little` also names it. Structure rules apply only to accesses. Global initialization handles eligible writable scalars and explicitly selected read-only scalars. A `little` rule takes precedence over explicit big-endian markers and the default. Leaving an object big endian while marking an accessing function `func-little` can make accesses disagree with the object's storage. Reserve function exemptions for code whose affected accesses should all use host order.
 
-The trace is local and bounded. For a known mixed-order join, see [diagnosing mixed pointer origins](usage.md#diagnosing-mixed-pointer-origins) for ways to preserve the correct representation on both branches.
+The trace is local and bounded. Exact global and function selectors use names within each compiler invocation. In a shared rule file, same-named internal definitions can match in different translation units. Use the build-wide rule check to detect duplicates, then rename the internal symbols or supply translation-unit-specific rule files and check each group separately. See [diagnosing mixed pointer origins](usage.md#diagnosing-mixed-pointer-origins) for ways to preserve the correct representation on both branches.

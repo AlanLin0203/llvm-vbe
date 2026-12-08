@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the same telemetry application for VBE, plain x86 and optional AArch64 BE."""
+"""Check VBE, manual byte conversion, plain x86 and optional AArch64 BE."""
 
 import argparse
 import binascii
@@ -219,11 +219,11 @@ def benchmark(args, level, vbe, big):
           flush=True)
 
 
-def native_benchmark(args, level, vbe, plain, rss_file):
-    """Compare same-input native builds; plain x86 is an endian-mismatch control."""
+def native_benchmark(args, level, vbe, baseline, baseline_name, output_json, rss_file):
+    """Pair VBE with a native baseline on the same input stream."""
     cpu = pin_cpu(args.cpu)
     data, expected, frames = make_stream(args.repeats)
-    commands = {"plain": plain, "vbe": vbe}
+    commands = {baseline_name: baseline, "vbe": vbe}
     output_digests = {}
     # GNU time determines the peak RSS of the executed child for each run.
     # Wall and CPU times include the small timing launcher in both variants.
@@ -238,10 +238,11 @@ def native_benchmark(args, level, vbe, plain, rss_file):
         measurements["peak_rss_kib"] = peak_rss
         if len(output) != len(expected):
             raise RuntimeError(f"{name} emitted {len(output)} bytes instead of {len(expected)}")
-        if name == "vbe" and output != expected:
+        if name == "plain":
+            if output == expected:
+                raise RuntimeError("plain x86 did not exhibit the expected endian mismatch")
+        elif output != expected:
             check(name, output, expected)
-        if name == "plain" and output == expected:
-            raise RuntimeError("plain x86 did not exhibit the expected endian mismatch")
         output_digest = hashlib.sha256(output).hexdigest()
         if output_digest != output_digests.setdefault(name, output_digest):
             raise RuntimeError(f"{name} output changed between runs")
@@ -256,7 +257,7 @@ def native_benchmark(args, level, vbe, plain, rss_file):
         "time_version": tool_version("/usr/bin/time"),
         "cpu_affinity": cpu,
         "warmup_per_variant": 1,
-        "alternating_pair_order": ["plain-first", "vbe-first"],
+        "alternating_pair_order": [f"{baseline_name}-first", "vbe-first"],
         "quantile_method": "inclusive",
         "plugin_sha256": hashlib.sha256(args.plugin.read_bytes()).hexdigest(),
         "request_sha256": hashlib.sha256(data).hexdigest(),
@@ -266,24 +267,25 @@ def native_benchmark(args, level, vbe, plain, rss_file):
         "input_bytes": len(data),
         "output_bytes": len(expected),
         "pairs": pairs,
-        **paired_summary(pairs, "vbe", "plain", ("wall_seconds", "cpu_seconds", "peak_rss_kib")),
+        **paired_summary(pairs, "vbe", baseline_name, ("wall_seconds", "cpu_seconds", "peak_rss_kib")),
     }
-    args.native_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"Completed {len(pairs)} native pairs of {frames} requests; "
-          f"VBE matched the oracle, and the plain output was stable. {args.native_json}", flush=True)
+    output_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    validated = ("VBE matched the oracle, and the plain output was stable."
+                 if baseline_name == "plain" else "Both builds matched the oracle.")
+    print(f"Completed {len(pairs)} native {baseline_name}/VBE pairs of {frames} requests. "
+          f"{validated} {output_json}", flush=True)
 
 
-def compile_benchmark(args, level, output, plain_flags, vbe_flags, vbe_env, data, expected):
+def compile_benchmark(args, level, output, plain_flags, vbe_flags, vbe_env):
     cpu = pin_cpu(args.cpu)
-    # Both variants compile and link the same source files from scratch.
+    # The functional checks in main run before either variant is timed.
     flags = {"plain": plain_flags, "vbe": vbe_flags}
+    vbe_env = {**vbe_env, "VBE_REPORT": "0"}
 
     def sample(name):
         output.unlink(missing_ok=True)
         env = vbe_env if name == "vbe" else None
         measurements, _ = timed_process(build_command(args.clang, output, flags[name]), b"", env)
-        if name == "vbe":
-            check("timed VBE build", capture([output], data), expected)
         return measurements
 
     pairs = paired_measurements(tuple(flags), args.pairs, sample)
@@ -295,6 +297,8 @@ def compile_benchmark(args, level, output, plain_flags, vbe_flags, vbe_env, data
         "warmup_per_variant": 1,
         "alternating_pair_order": ["plain-first", "vbe-first"],
         "plugin_sha256": hashlib.sha256(args.plugin.read_bytes()).hexdigest(),
+        "vbe_strict": vbe_env.get("VBE_STRICT", "0"),
+        "vbe_report": vbe_env["VBE_REPORT"],
         "translation_units": len(SOURCES),
         "pairs": pairs,
         **paired_summary(pairs, "vbe", "plain"),
@@ -316,6 +320,8 @@ def main():
     parser.add_argument("--llvm-cov", default="llvm-cov-14")
     parser.add_argument("--benchmark-json", type=Path, help="time VBE and QEMU and write paired samples as JSON")
     parser.add_argument("--native-json", type=Path, help="time plain and VBE native builds with GNU time RSS")
+    parser.add_argument("--manual-json", type=Path,
+                        help="time oracle-equivalent manual and VBE native builds with GNU time RSS")
     parser.add_argument("--compile-json", type=Path, help="time build with and without VBE and write paired samples")
     parser.add_argument("--repeats", type=int, default=5000, help="repeat the workload in one process (benchmark)")
     parser.add_argument("--pairs", type=int, default=12, help="number of timing pairs per benchmark")
@@ -325,13 +331,14 @@ def main():
         parser.error("provide --cross-cc and --qemu together")
     if not args.plugin.is_file():
         parser.error(f"plugin does not exist: {args.plugin}")
-    if (args.coverage or args.benchmark_json or args.native_json or args.compile_json) and not args.opt_level:
+    native_timing = args.native_json or args.manual_json
+    if (args.coverage or args.benchmark_json or native_timing or args.compile_json) and not args.opt_level:
         parser.error("coverage and benchmark modes require --opt-level")
     if args.benchmark_json and (not args.qemu or args.pairs < 2 or args.repeats < 1):
         parser.error("benchmark mode requires a cross compiler, QEMU, at least two pairs and a positive repeat count")
     if args.compile_json and args.pairs < 2:
         parser.error("compile benchmark mode requires at least two pairs")
-    if args.native_json and (args.pairs < 2 or args.repeats < 1 or not Path("/usr/bin/time").is_file()):
+    if native_timing and (args.pairs < 2 or args.repeats < 1 or not Path("/usr/bin/time").is_file()):
         parser.error("native benchmark requires GNU time, at least two pairs and a positive repeat count")
 
     data, expected, frames = make_stream()
@@ -339,14 +346,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vbe-telemetry-") as temporary:
         build_dir = Path(temporary)
         for level in (args.opt_level,) if args.opt_level else ("-O0", "-O1", "-O2", "-O3"):
-            vbe, plain, big = (build_dir / name for name in ("vbe", "plain", "big"))
+            vbe, plain, manual, big = (build_dir / name for name in ("vbe", "plain", "manual", "big"))
             plain_flags = [level, "-fno-lto"]
             if level == "-O0":
                 plain_flags.extend(("-Xclang", "-disable-O0-optnone"))
             vbe_flags = [*plain_flags, f"-fpass-plugin={args.plugin.resolve()}"]
+            manual_flags = [*plain_flags, "-DTELEMETRY_MANUAL_ENDIAN"]
             vbe_env = {**os.environ, "VBE_REGIONS": str(HERE / "telemetry.regions")}
             subprocess.run(build_command(args.clang, vbe, vbe_flags), env=vbe_env, check=True)
             subprocess.run(build_command(args.clang, plain, plain_flags), check=True)
+            subprocess.run(build_command(args.clang, manual, manual_flags), check=True)
             check(f"VBE {level}", capture([vbe], data), expected)
             incomplete = data[:command_size + 1]
             check(f"VBE {level} truncated input", capture([vbe], incomplete, returncode=2), expected[:reply_size])
@@ -357,6 +366,10 @@ def main():
                 raise RuntimeError(f"plain x86 {level} did not exhibit the expected endian mismatch")
             print(f"{level}: VBE matched {frames}/{frames} replies of {reply_size} bytes, including CRCs. "
                   f"Truncated input rejected. Uninstrumented x86 differed on {different}/{frames} replies.", flush=True)
+            check(f"Manual x86 {level}", capture([manual], data), expected)
+            check(f"Manual x86 {level} truncated input", capture([manual], incomplete, returncode=2),
+                  expected[:reply_size])
+            print(f"{level}: Manual x86 matched {frames}/{frames} replies. Truncated input rejected.", flush=True)
             if args.cross_cc:
                 subprocess.run(build_command(args.cross_cc, big, [level, "-fno-lto", "-mbig-endian", "-static-pie"]),
                                check=True)
@@ -369,10 +382,12 @@ def main():
             if args.benchmark_json:
                 benchmark(args, level, vbe, big)
             if args.native_json:
-                native_benchmark(args, level, vbe, plain, build_dir / "native-peak-rss.txt")
+                native_benchmark(args, level, vbe, plain, "plain", args.native_json, build_dir / "native-peak-rss.txt")
+            if args.manual_json:
+                native_benchmark(args, level, vbe, manual, "manual", args.manual_json,
+                                 build_dir / "manual-peak-rss.txt")
             if args.compile_json:
-                compile_benchmark(args, level, build_dir / "compile-timing", plain_flags, vbe_flags, vbe_env,
-                                  data, expected)
+                compile_benchmark(args, level, build_dir / "compile-timing", plain_flags, vbe_flags, vbe_env)
 
 
 if __name__ == "__main__":

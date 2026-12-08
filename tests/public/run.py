@@ -31,7 +31,7 @@ EXPECTED_BOUNDARIES = {
 AMBIGUITY = "VBE: ambiguous byte order at a mixed-endian pointer access"
 
 
-def compile_example(clang, work, source, name, opt_level, flags, regions=None, *, strict=False, report=False):
+def compile_example(clang, work, sources, name, opt_level, flags, regions=None, *, strict=False, report=False):
     binary = work / name
     environment = os.environ.copy()
     if regions is not None:
@@ -39,7 +39,8 @@ def compile_example(clang, work, source, name, opt_level, flags, regions=None, *
     environment["VBE_STRICT"] = "1" if strict else "0"
     environment["VBE_REPORT"] = "1" if report else "0"
     compilation = subprocess.run(
-        [clang, "-std=c11", opt_level, *flags, str(SOURCE_DIR / source), "-o", str(binary)],
+        [clang, "-std=c11", opt_level, *flags, *(str(SOURCE_DIR / source) for source in sources),
+         "-o", str(binary)],
         env=environment, capture_output=True, text=True,
     )
     return binary, compilation
@@ -52,15 +53,19 @@ def run_example(binary, compilation):
 
 
 def check_diagnostics(opt, work, plugin):
-    def transform(region_file=None, *, strict=False):
+    declarations, *definitions = (SOURCE_DIR / "diagnostics.ll").read_text().split("\ndefine ")
+    functions = {definition.split("@", 1)[1].split("(", 1)[0]: "\ndefine " + definition
+                 for definition in definitions}
+
+    def transform(region_file=None, *, strict=False, names=("exact_host", "shadow_wire")):
         environment = {**os.environ, "VBE_REPORT": "1", "VBE_STRICT": str(int(strict))}
         if region_file is None:
             environment.pop("VBE_REGIONS", None)
         else:
             environment["VBE_REGIONS"] = str(region_file)
         return subprocess.run(
-            [opt, "-load-pass-plugin", str(plugin), "-passes=vbe", "-verify-each",
-             "-S", str(SOURCE_DIR / "diagnostics.ll"), "-o", "-"],
+            [opt, "-load-pass-plugin", str(plugin), "-passes=vbe", "-verify-each", "-S", "-o", "-"],
+            input=declarations + "".join(functions[name] for name in names),
             env=environment, cwd=work, capture_output=True, text=True,
         )
 
@@ -68,11 +73,11 @@ def check_diagnostics(opt, work, plugin):
     region_file.write_text(
         "default little # inline comment\n"
         "global wire\nglobal wire_bytes\nglobal wire_vector\n"
+        "func select_same_order\n"
         "little-type-exact struct.HostConfig\n",
         encoding="ascii",
     )
     normal = transform(region_file)
-    strict = transform(region_file, strict=True)
     missing = work / "missing.regions"
     missing_warn = transform(missing)
     missing_strict = transform(missing, strict=True)
@@ -93,13 +98,19 @@ def check_diagnostics(opt, work, plugin):
         result = transform(malformed_file, strict=True)
         malformed_rejected &= result.returncode != 0 and message in result.stderr
 
-    warnings = (
-        "selected volatile or atomic access left unchanged",
-        "selected access with unsupported value type left unchanged",
-        "cross-order memcpy without a supported constant length left unchanged",
-        "cross-order memcpy with unresolved or unsupported elements left unchanged",
-        "unsupported memory transfer left unchanged",
-    )
+    unsupported_cases = {
+        "selected_volatile": "selected volatile or atomic access left unchanged",
+        "selected_atomic_store": "selected volatile or atomic access left unchanged",
+        "selected_atomic_rmw": "selected volatile or atomic access left unchanged",
+        "selected_vector": "selected access with unsupported value type left unchanged",
+        "variable_copy": "cross-order memcpy without a supported constant length left unchanged",
+        "cross_order_bytes": "cross-order memcpy with unresolved or unsupported elements left unchanged",
+        "cross_order_move": "unsupported memory transfer left unchanged",
+        "partial_element_copy": "cross-order memcpy length does not cover a supported number of whole elements",
+        "select_with_unmarked": AMBIGUITY.removeprefix("VBE: "),
+        "phi_with_unmarked": AMBIGUITY.removeprefix("VBE: "),
+        "spill_with_unmarked": AMBIGUITY.removeprefix("VBE: "),
+    }
     report_names = [line.split("\t")[2] for line in normal.stderr.splitlines()
                     if line.startswith("VBE_REPORT\t")]
 
@@ -107,12 +118,29 @@ def check_diagnostics(opt, work, plugin):
         return any(line.startswith(f"{severity}: ") and f"VBE: {message}" in line
                    for line in result.stderr.splitlines())
 
+    outcomes = {}
+    for name, message in unsupported_cases.items():
+        warning = transform(region_file, names=(name,))
+        strict = transform(region_file, strict=True, names=(name,))
+        outcomes[name + "-warning"] = (warning.returncode == 0 and
+                                       has_diagnostic(warning, "warning", message) and
+                                       "VBE_REPORT" not in warning.stderr)
+        outcomes[name + "-strict"] = strict.returncode != 0 and has_diagnostic(strict, "error", message)
+
+    readonly_rules = work / "readonly-aggregate.regions"
+    readonly_rules.write_text("default little\nglobal readonly_words\n", encoding="ascii")
+    warning = transform(readonly_rules, names=())
+    strict = transform(readonly_rules, strict=True, names=())
+    message = "unsupported selected read-only global @readonly_words"
+    outcomes["readonly-aggregate-warning"] = warning.returncode == 0 and has_diagnostic(warning, "warning", message)
+    outcomes["readonly-aggregate-strict"] = strict.returncode != 0 and has_diagnostic(strict, "error", message)
+    supported = transform(region_file, strict=True, names=("byte_fill", "select_same_order", "merged_values"))
     return {
-        "unsupported-warning": normal.returncode == 0 and
-            all(has_diagnostic(normal, "warning", message) for message in warnings),
-        "unsupported-strict": strict.returncode != 0 and
-            any(has_diagnostic(strict, "error", message) for message in warnings),
-        "exact-type": report_names == ["shadow_wire"],
+        **outcomes,
+        "strict-supported-accesses": (supported.returncode == 0 and
+                                      "llvm.memset" in supported.stdout and
+                                      "llvm.bswap.i16" in supported.stdout),
+        "exact-type": normal.returncode == 0 and report_names == ["shadow_wire"],
         "missing-warning": missing_warn.returncode == 0 and
             "warning: VBE: cannot open region file" in missing_warn.stderr,
         "missing-strict": missing_strict.returncode != 0 and
@@ -124,6 +152,31 @@ def check_diagnostics(opt, work, plugin):
             "warning: VBE: VBE_REGIONS is unset" in fallback.stderr and
             "cannot open region file" not in fallback.stderr,
         "malformed-strict": malformed_rejected,
+    }
+
+
+def check_copy_and_readonly(clang, work, opt_level, flags):
+    readonly_rules = work / "readonly.regions"
+    readonly_rules.write_text(
+        "default little\nglobal wire_constant\nglobal wire_bytes\n",
+        encoding="ascii",
+    )
+    readonly = run_example(*compile_example(
+        clang, work, ("readonly_values.c", "readonly_reader.c"), "readonly",
+        opt_level, flags, readonly_rules, strict=True,
+    ))
+
+    copy_rules = work / "cross-order.regions"
+    copy_rules.write_text("default little\nglobal record\n", encoding="ascii")
+    args = (clang, work, ("raw_copy.c",), "raw-copy", opt_level, flags, copy_rules)
+    binary, warning = compile_example(*args)
+    copied = run_example(binary, warning)
+    _, strict = compile_example(*args, strict=True)
+    message = "VBE: cross-order memcpy with unresolved or unsupported elements left unchanged"
+    return {
+        "readonly-values-and-bytes": readonly == b"1234 1234\n1234 3412\n1234\n",
+        "raw-copy-bytes-preserved": copied == b"1234\n" and f"warning: {message}" in warning.stderr,
+        "raw-copy-strict-rejected": strict.returncode != 0 and f"error: {message}" in strict.stderr,
     }
 
 
@@ -145,7 +198,7 @@ def main():
             ("vbe", plugin_flags, "record.regions", True),
         ):
             record = run_example(*compile_example(
-                args.clang, work, "record.c", name, args.opt_level, flags, regions,
+                args.clang, work, ("record.c",), name, args.opt_level, flags, regions,
                 strict=regions is not None,
             ))
             matched = record == EXPECTED_RECORD
@@ -153,7 +206,7 @@ def main():
             print(f"record/{name}: {status} matched={matched} output={record.hex()}")
             failed |= matched != expect_match
 
-        boundary_args = (args.clang, work, "boundaries.c", "boundaries", args.opt_level,
+        boundary_args = (args.clang, work, ("boundaries.c",), "boundaries", args.opt_level,
                          plugin_flags, "boundaries.regions")
         binary, compilation = compile_example(*boundary_args, report=True)
         output = run_example(binary, compilation)
@@ -175,6 +228,9 @@ def main():
             observed = actual.get(key)
             print(f"boundary/{key}: expected={expected} observed={observed}")
             failed |= observed != expected
+        for detail, passed in check_copy_and_readonly(args.clang, work, args.opt_level, plugin_flags).items():
+            print(f"storage/{detail}: {'PASS' if passed else 'FAIL'}")
+            failed |= not passed
         for detail, passed in check_diagnostics(args.opt, work, plugin).items():
             print(f"diagnostics/{detail}: {'PASS' if passed else 'FAIL'}")
             failed |= not passed

@@ -63,7 +63,7 @@ The report counts transformation sites before optimization. Unchanged accesses a
 
 ## Check rule names across translation units
 
-`tools/check_region_symbols.py` takes the same region file and the full set of LLVM 14 IR modules before applying VBE. It warns if any exact `global`, `little`, `func` or `func-little` rule has no definition in the supplied modules. Use `--strict` to make a missing definition an error. For the public example:
+`tools/check_region_symbols.py` takes the same region file and the full set of LLVM 14 IR modules before applying VBE. It warns if an exact `global`, `little`, `func` or `func-little` rule matches zero or multiple definitions in the supplied modules. Use `--strict` to treat these diagnostics as errors. For the public example:
 
 ```sh
 mkdir -p build/ir
@@ -74,19 +74,23 @@ python3 tools/check_region_symbols.py --strict \
     examples/telemetry/telemetry.regions build/ir/main.ll build/ir/wire.ll build/ir/engine.ll
 ```
 
-Expected output is `Checked 3 exact rules in 3 module(s): 0 unmatched`. Supply the actual modules for a larger build, including definitions for external declarations where available. If a rule intentionally references storage whose definition is unavailable, review the warning against that interface. The checker accepts `.ll` and `.bc` and checks definitions by kind. Review aliases and structure-name rules separately.
+Expected output is `Checked 3 exact rules in 3 module(s): 0 unmatched, 0 ambiguous`. Supply the actual modules for a larger build, including definitions for external declarations where available. Multiple definitions of the same name in different modules are ambiguous for a shared rule file. Rename internal symbols or use per-module rule files checked against the modules that use them. The checker accepts `.ll` and `.bc` and checks definitions by kind. Review aliases and structure-name rules separately.
 
 ## Diagnosing mixed pointer origins
 
-VBE diagnoses a mixed-order access when tracing finds alternatives with known and different storage orders at a `select`, `phi` or pointer spill. With `-g`, the diagnostic can point to the C source location. The public boundary test shows a typical example from `tests/public/boundaries.c`:
+VBE diagnoses a mixed-order access when traced alternatives at a `select`, `phi` or pointer spill resolve to different orders. An unmarked alternative uses the configured fallback. With `-g`, the diagnostic can point to the C source location:
 
 ```text
 tests/public/boundaries.c:16:12: warning: VBE: ambiguous byte order at a mixed-endian pointer access
 ```
 
-The default emits a warning and continues with the class derived from merged evidence. In the boundary example, an explicit host-order origin takes precedence, so the pass skips the swap even on the big-endian branch. In other cases, merged big-endian evidence may cause conversion on all branches. Either outcome can read or write the wrong bytes for one of the alternatives. Inspect the origins in the source and IR. If different orders are intentional, separate the access by branch before joining the resulting computation values, or bring both sources to the same representation at an explicit interface. When a rule is wrong, correct it and replay a byte-level fixture for both branches.
+Warning mode leaves an ambiguous scalar access or transfer unchanged. This preserves the compiled host-order access, which can read or write the wrong bytes on a big-endian path. Inspect the origins in the source and IR. If different orders are intentional, separate the access by branch before joining the resulting computation values, or bring both sources to the same representation at an explicit interface. When a rule is wrong, correct it and replay a byte-level fixture for both branches.
 
-The diagnostic is conservative. A local trace can collect evidence from stored scalar values and report a conflict even when the pointer itself refers to ordinary host storage. Use a debug build and inspect the pointed-to storage before changing the rule file. A function exemption suppresses its access diagnostics as well as its transformations.
+Only pointer merges can trigger a mixed-origin diagnostic. A function exemption suppresses its access diagnostics as well as its transformations. Review the pointed-to storage in a debug build when a diagnostic is unclear.
+
+## Copying byte representations
+
+A cross-order fixed-length LLVM copy is eligible for scalar conversion when both ends resolve to the same supported scalar element type, including homogeneous arrays of that type, and the byte length covers whole elements. VBE can recover element types from allocations, globals, getelementptr and direct typed arguments. Same-order copies keep the input bytes. For a buffer holding already-encoded bytes, give it the same order as the destination where the representation is known, or copy at an explicit serialization boundary. A byte buffer and a typed scalar destination have different element types. If their classified orders differ, VBE warns, and strict mode rejects the copy.
 
 ## Diagnostic matrix
 
@@ -96,12 +100,13 @@ This table describes handling at the LLVM IR stage. A warning reports an observe
 | --- | --- | --- |
 | Unset `VBE_REGIONS`, missing or unreadable file | Warns. If unset, tries the current directory; an unreadable file leaves the rules empty with the built-in little-endian default. | Build error. Supply an explicit readable rule path. |
 | Unknown or malformed directive | Warns. Skips invalid directives and preserves a recognized prefix if the only problem is extra trailing tokens. | Build error. Fix the indicated line. |
-| Rule name absent from the supplied build | The separate symbol checker warns. The compiler pass runs per module. | Use the checker's own `--strict` after providing all relevant modules. |
-| Mixed orders reached by local tracing | Warns and continues with merged evidence. | Build error. Separate accesses to differently ordered storage or fix the rules. |
+| Rule name absent from the supplied build or matched by multiple supplied modules | The separate symbol checker warns. The compiler pass runs per module. | Use the checker's own `--strict` with the relevant modules. |
+| Mixed orders reached by local tracing | Warns and leaves the access unchanged. | Build error. Separate accesses to differently ordered storage or fix the rules. |
 | Selected volatile or atomic access, or unsupported scalar, aggregate or vector value type | Warns and leaves the detected access unchanged. | Build error. Isolate device or synchronization operations. Inspect the source and IR for layout-sensitive accesses. |
 | Cross-order `llvm.memcpy` with unsupported length, element type or element count | Warns and leaves the copy unchanged. | Build error. Use explicit serialization or a supported scalar array. |
 | Recognized cross-order transfer other than supported `llvm.memcpy`, or recognized selected volatile transfer | Warns and leaves the operation unchanged. This includes recognized `memmove`, inline or unordered atomic copy intrinsics, and direct library `memcpy`/`memmove` calls. | Build error. Use an explicit format conversion at the interface. |
 | Unsupported nonzero initializer on an explicitly big-endian aggregate or vector global | Warns and leaves it unchanged. | The initializer still warns. Supply correctly encoded storage or initialize supported elements explicitly. |
+| Unsupported explicitly selected read-only global, apart from scalar or byte storage | Warns and leaves its representation unchanged. | Build error. Use supported scalars or represent already encoded data as bytes. |
 | Byte-sized and pointer-valued accesses, same-order ordinary `memcpy`, `memset` | Leaves these operations unchanged without a diagnostic for the construct itself. | Same. Review format boundaries where these operations participate. |
 | Bitfields, overlapping unions, padding, uninitialized representation bytes, memory-mapped I/O, inline assembly, LTO | Source-level requirements of these constructs generally cannot be diagnosed from the pass's local trace. An IR load, store or copy can still be processed according to its opcode, type and address evidence. | Strict mode has the same detection boundary. Keep these uses separate or check them manually. |
 

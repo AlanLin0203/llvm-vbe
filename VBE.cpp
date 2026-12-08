@@ -1,7 +1,7 @@
 // Virtual Big-Endian: encode selected C storage in big-endian order on a
 // little-endian target. The region-file syntax is documented in the README.
 //
-// The module pass encodes supported writable scalar initializers. The
+// The module pass encodes supported scalar initializers. The
 // function pass converts loads, stores and selected fixed-length copies.
 
 #include "llvm/IR/Argument.h"
@@ -128,6 +128,17 @@ static Type *getSwapIntType(Type *Ty) {
   return nullptr;
 }
 
+static bool isExplicitBig(const GlobalVariable &G, const RegionTable &T) {
+  return G.getName().startswith(kRegionPrefix) ||
+         T.bigGlobals.count(G.getName().str());
+}
+
+static bool isByteStorage(Type *Ty) {
+  while (auto *Array = dyn_cast<ArrayType>(Ty))
+    Ty = Array->getElementType();
+  return Ty->isIntegerTy() && Ty->getIntegerBitWidth() <= 8;
+}
+
 static Function *getBswapFn(Module *M, Type *IntTy) {
   return Intrinsic::getDeclaration(M, Intrinsic::bswap, {IntTy});
 }
@@ -181,21 +192,30 @@ public:
       return PreservedAnalyses::all();
 
     for (GlobalVariable &G : M.globals()) {
-      if (G.isConstant() || !G.hasInitializer() || G.isExternallyInitialized())
+      const std::string Name = G.getName().str();
+      const bool ExplicitBig = isExplicitBig(G, T);
+      if (T.littleGlobals.count(Name) || !(ExplicitBig || T.defaultBig) ||
+          (G.isConstant() && !ExplicitBig))
         continue;
 
-      std::string Name = G.getName().str();
-      bool ExplicitBig = G.getName().startswith(kRegionPrefix) ||
-                         T.bigGlobals.count(Name);
-      if (T.littleGlobals.count(Name) || !(ExplicitBig || T.defaultBig))
+      Type *Ty = G.getValueType();
+      if (G.isConstant() && !getSwapIntType(Ty) && !isByteStorage(Ty)) {
+        auto Message = "VBE: unsupported selected read-only global @" + Name;
+        if (envEnabled("VBE_STRICT"))
+          M.getContext().emitError(Message);
+        else
+          errs() << "warning: " << Message << '\n';
+        continue;
+      }
+      if (!G.hasInitializer() || G.isExternallyInitialized())
         continue;
 
       Constant *Init = G.getInitializer();
       if (Init->isNullValue())
         continue;
-      if (!getSwapIntType(G.getValueType())) {
-        if (ExplicitBig && (G.getValueType()->isAggregateType() ||
-                            G.getValueType()->isVectorTy()))
+      if (!getSwapIntType(Ty)) {
+        if (ExplicitBig && !isByteStorage(Ty) &&
+            (Ty->isAggregateType() || Ty->isVectorTy()))
           errs() << "VBE warning: unsupported aggregate or vector initializer for @"
                  << G.getName() << '\n';
         continue;
@@ -220,7 +240,6 @@ struct Prov {
   bool little = false;
   bool packed = false;
   bool logical = false;
-  bool known = false;
   bool mixed = false;
 
   bool requiresSwap() const {
@@ -232,7 +251,6 @@ struct Prov {
     little |= Other.little;
     packed |= Other.packed;
     logical |= Other.logical;
-    known |= Other.known;
     mixed |= Other.mixed;
   }
 };
@@ -251,36 +269,39 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
     bool BigPath = false;
     bool LittlePath = false;
     for (Value *Path : Paths) {
+      if (Seen.contains(Path))
+        continue;
       Prov Branch = Shared;
       classifyProv(Path, Seen, FuncBig, FuncLittle, Branch, Depth + 1);
-      if (Branch.known) {
-        BigPath |= Branch.requiresSwap();
-        LittlePath |= !Branch.requiresSwap();
-      }
+      const bool Swap = Branch.requiresSwap();
+      BigPath |= Swap;
+      LittlePath |= !Swap;
       out.merge(Branch);
     }
-    out.mixed |= BigPath && LittlePath;
+    // Merging logical scalar values does not mean their storage addresses
+    // have mixed origins.
+    out.mixed |= V->getType()->isPointerTy() && BigPath && LittlePath;
   };
 
   const RegionTable &T = regions();
 
   if (auto *G = dyn_cast<GlobalVariable>(V)) {
-    out.known = true;
-    std::string n = G->getName().str();
-    if (G->getName().startswith(kRegionPrefix) || T.bigGlobals.count(n))
+    bool ExplicitBig = isExplicitBig(*G, T);
+    if (ExplicitBig)
       out.big = true;
-    if (T.littleGlobals.count(n))
+    if (T.littleGlobals.count(G->getName().str()))
       out.little = true;
-    // 常量全局是编译期逻辑值，默认不当成外部大端数据。
-    if (G->isConstant() && !T.bigGlobals.count(n))
+    Type *Ty = G->getValueType();
+    // Ordinary constants and unsupported selected read-only objects keep
+    // native storage. Explicitly selected byte arrays may hold wire bytes.
+    if (G->isConstant() &&
+        (!ExplicitBig || (!getSwapIntType(Ty) && !isByteStorage(Ty))))
       out.logical = true;
     return;
   }
   if (isa<Argument>(V)) {
-    if (FuncBig) {
+    if (FuncBig)
       out.big = true;
-      out.known = true;
-    }
     if (FuncLittle)
       out.little = true;
     return;
@@ -296,7 +317,6 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
     if (AI->getAllocatedType()->isPointerTy())
       MergePaths(ArrayRef<Value *>(Stored));
     else {
-      out.known = true;
       for (Value *StoredValue : Stored)
         classifyProv(StoredValue, Seen, FuncBig, FuncLittle, out, Depth + 1);
     }
@@ -363,6 +383,7 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
 struct AccessOrder {
   bool Swap;
   StringRef Reason;
+  bool Ambiguous = false;
 };
 
 static void diagnoseAccess(Instruction &Access, const Twine &Message) {
@@ -381,8 +402,10 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
   Prov p;
   SmallPtrSet<Value *, 16> Seen;
   classifyProv(Ptr, Seen, FuncBig, FuncLittle, p);
-  if (p.mixed)
+  if (p.mixed) {
     diagnoseAccess(Access, "VBE: ambiguous byte order at a mixed-endian pointer access");
+    return {false, "mixed-host-fallback", true};
+  }
   if (p.little)
     return {false, "little-exception"};
   if (p.logical)
@@ -423,16 +446,22 @@ static void checkUnconvertedTransfer(CallInst &Call, bool FuncBig,
 
   AccessOrder Dst = classifyAccess(Call, Call.getArgOperand(0), FuncBig, FuncLittle);
   AccessOrder Src = classifyAccess(Call, Call.getArgOperand(1), FuncBig, FuncLittle);
-  if (Dst.Swap != Src.Swap || (IsVolatile && Dst.Swap))
+  if (!Dst.Ambiguous && !Src.Ambiguous &&
+      (Dst.Swap != Src.Swap || (IsVolatile && Dst.Swap)))
     diagnoseAccess(Call, "VBE: unsupported memory transfer left unchanged");
 }
 
-// 推断定长 memcpy 目的缓冲区的“标量元素类型”。
+// 推断定长 memcpy 缓冲区的“标量元素类型”。
 // 例如 [19 x double] -> double，u32[8] -> i32；无法确定或不是可交换标量时返回空。
-static Type *getMemcpyScalarElementType(Value *Ptr, uint64_t Len,
-                                        const DataLayout &DL,
-                                        uint64_t &ElementCount) {
-  Value *Base = Ptr->stripPointerCasts();
+static Type *getMemcpyScalarElementType(Value *Ptr) {
+  Value *Base = Ptr;
+  // Retain a typed GEP for the first member at offset zero.
+  while (auto *Op = dyn_cast<Operator>(Base)) {
+    if (Op->getOpcode() != Instruction::BitCast &&
+        Op->getOpcode() != Instruction::AddrSpaceCast)
+      break;
+    Base = Op->getOperand(0);
+  }
   Type *Ty = nullptr;
 
   if (auto *AI = dyn_cast<AllocaInst>(Base)) {
@@ -452,15 +481,7 @@ static Type *getMemcpyScalarElementType(Value *Ptr, uint64_t Len,
   while (Ty && Ty->isArrayTy())
     Ty = Ty->getArrayElementType();
 
-  if (!Ty || !getSwapIntType(Ty))
-    return nullptr;
-
-  uint64_t ElemSize = DL.getTypeStoreSize(Ty).getKnownMinSize();
-  if (ElemSize == 0 || Len % ElemSize != 0)
-    return nullptr;
-
-  ElementCount = Len / ElemSize;
-  return Ty;
+  return Ty && getSwapIntType(Ty) ? Ty : nullptr;
 }
 
 // 对“源端序 != 目的端序”的定长 memcpy 做逐元素修正。
@@ -481,7 +502,8 @@ static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
   Value *Src = CI->getArgOperand(1);
   AccessOrder DstOrder = classifyAccess(*CI, Dst, FuncBig, FuncLittle);
   AccessOrder SrcOrder = classifyAccess(*CI, Src, FuncBig, FuncLittle);
-  if (DstOrder.Swap == SrcOrder.Swap)
+  if (DstOrder.Ambiguous || SrcOrder.Ambiguous ||
+      DstOrder.Swap == SrcOrder.Swap)
     return false;
   if (!LenC || LenC->getValue().getActiveBits() > 64) {
     diagnoseAccess(*CI, "VBE: cross-order memcpy without a supported constant length left unchanged");
@@ -489,11 +511,17 @@ static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
   }
 
   uint64_t Len = LenC->getZExtValue();
-  uint64_t Count = 0;
-  Type *ElemTy =
-      getMemcpyScalarElementType(Dst, Len, M->getDataLayout(), Count);
-  if (!ElemTy || Count == 0 || Count > 65536) {
+  Type *ElemTy = getMemcpyScalarElementType(Dst);
+  // A byte array can already contain wire data. Guessing its element width
+  // from the destination would rewrite bytes that memcpy should preserve.
+  if (!ElemTy || getMemcpyScalarElementType(Src) != ElemTy) {
     diagnoseAccess(*CI, "VBE: cross-order memcpy with unresolved or unsupported elements left unchanged");
+    return false;
+  }
+  uint64_t ElemSize = M->getDataLayout().getTypeStoreSize(ElemTy).getFixedValue();
+  uint64_t Count = Len / ElemSize;
+  if (Len % ElemSize != 0 || Count > 65536) {
+    diagnoseAccess(*CI, "VBE: cross-order memcpy length does not cover a supported number of whole elements");
     return false;
   }
 
@@ -509,7 +537,6 @@ static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
   Value *ElemPtr = B.CreateBitCast(Dst, ElemTy->getPointerTo(AS));
   // A packed field may provide less alignment than its scalar element type.
   Align DstAlign = CI->getParamAlign(0).valueOrOne();
-  uint64_t ElemSize = Len / Count;
   for (uint64_t i = 0; i < Count; ++i) {
     Value *Ptr = B.CreateInBoundsGEP(ElemTy, ElemPtr, B.getInt64(i));
     Align ElemAlign = commonAlignment(DstAlign, i * ElemSize);

@@ -34,6 +34,36 @@ static struct WireReply wire_reply;
 static struct TelemetryState state;
 static const double calibration[] = {1.25};
 
+#ifdef TELEMETRY_MANUAL_ENDIAN
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error TELEMETRY_MANUAL_ENDIAN expects a little-endian host
+#endif
+#define wire_u16(value) __builtin_bswap16(value)
+#define wire_u32(value) __builtin_bswap32(value)
+
+static inline float wire_f32(float value)
+{
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    bits = __builtin_bswap32(bits);
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static inline double wire_f64(double value)
+{
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    bits = __builtin_bswap64(bits);
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+#else
+#define wire_u16(value) (value)
+#define wire_u32(value) (value)
+#define wire_f32(value) (value)
+#endif
+
 static uint16_t crc16(const uint8_t *bytes, size_t length)
 {
     uint16_t crc = UINT16_C(0xffff);
@@ -51,11 +81,11 @@ void telemetry_process(const uint8_t input[COMMAND_BYTES], uint8_t output[REPLY_
 {
     memcpy(&wire_command, input, sizeof(wire_command));
     uint8_t status = BAD_FRAME;
-    if (wire_command.magic == UINT16_C(0x544d) &&
-        wire_command.crc == crc16(input, offsetof(struct WireCommand, crc))) {
+    if (wire_u16(wire_command.magic) == UINT16_C(0x544d) &&
+        wire_u16(wire_command.crc) == crc16(input, offsetof(struct WireCommand, crc))) {
         struct TelemetryCommand command;
-        command.delta = wire_command.delta;
-        command.sample = wire_command.sample;
+        command.delta = wire_u32(wire_command.delta);
+        command.sample = wire_f32(wire_command.sample);
         command.opcode = wire_command.opcode;
         command.channel = wire_command.channel;
         status = telemetry_apply(&state, &command);
@@ -63,15 +93,19 @@ void telemetry_process(const uint8_t input[COMMAND_BYTES], uint8_t output[REPLY_
         ++state.rejected;
     }
 
-    wire_reply.magic = UINT16_C(0x5452);
+    wire_reply.magic = wire_u16(UINT16_C(0x5452));
     wire_reply.sequence = wire_command.sequence;
     wire_reply.status = status;
     wire_reply.channel = state.channel;
-    wire_reply.accepted = state.accepted;
-    wire_reply.rejected = state.rejected;
-    wire_reply.total = state.total;
-    wire_reply.last_sample = state.last_sample;
+    wire_reply.accepted = wire_u16(state.accepted);
+    wire_reply.rejected = wire_u16(state.rejected);
+    wire_reply.total = wire_u32(state.total);
+    wire_reply.last_sample = wire_f32(state.last_sample);
+#ifdef TELEMETRY_MANUAL_ENDIAN
+    wire_reply.calibration[0] = wire_f64(calibration[0]);
+#else
     memcpy(wire_reply.calibration, calibration, sizeof(calibration));
-    wire_reply.crc = crc16((const uint8_t *)&wire_reply, offsetof(struct WireReply, crc));
+#endif
+    wire_reply.crc = wire_u16(crc16((const uint8_t *)&wire_reply, offsetof(struct WireReply, crc)));
     memcpy(output, &wire_reply, sizeof(wire_reply));
 }
