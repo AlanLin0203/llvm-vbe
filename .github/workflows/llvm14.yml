@@ -18,4 +18,17 @@ jobs:
           sudo apt-get install -y build-essential cmake llvm-14 llvm-14-dev \
             llvm-14-tools clang-14 python3 binutils
       - name: Build and run public tests
-        run: bash tools/check_public.sh
+        shell: bash
+        env:
+          CC: /usr/bin/gcc
+          CXX: /usr/bin/g++
+        run: |
+          export PATH="/usr/bin:$PATH"
+          if ! bash tools/check_public.sh 2>&1 | tee "$RUNNER_TEMP/vbe-check.log"; then
+            tail -25 "$RUNNER_TEMP/vbe-check.log" >> "$GITHUB_STEP_SUMMARY"
+            failure=$(grep -im1 -E 'error:|error |not found|FAIL' "$RUNNER_TEMP/vbe-check.log" || true)
+            if [[ -n "$failure" ]]; then
+              printf '::error::%s\n' "${failure//%/%25}"
+            fi
+            exit 1
+          fi
