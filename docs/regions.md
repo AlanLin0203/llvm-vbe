@@ -9,9 +9,12 @@ little SYMBOL
 func SYMBOL
 func-little SYMBOL
 little-type SUBSTRING
+little-type-exact TYPE_NAME
 ```
 
-Use one directive per line with two whitespace-separated tokens. Leading and trailing whitespace, empty lines and lines beginning with `#` are ignored. `SYMBOL` is an exact LLVM IR global or function name without `@`, and `SUBSTRING` is a literal fragment of an LLVM IR structure name. Neither token can contain whitespace. Duplicate names within a directive have no additional effect. The last valid `default` wins. The parser reads only the first two tokens, ignores malformed or unknown directives, and silently uses an empty rule set if the file cannot be opened. Check that the intended file is readable and check rule spelling before building. `VBE_STRICT` governs mixed-pointer diagnostics rather than region-file validation.
+Use one directive per line with two whitespace-separated tokens. Leading and trailing whitespace, empty lines and lines beginning with `#` are ignored. An inline comment after a rule begins with a separate `#` token. `SYMBOL` is an exact LLVM IR global or function name without `@`. `TYPE_NAME` is an entire LLVM IR structure name without `%`, and `SUBSTRING` is a literal fragment of that name. Rule arguments cannot contain whitespace. Repeated identical rules have no additional effect. The last valid `default` wins.
+
+The plugin warns about missing configuration, unreadable files, unknown directives and malformed lines. Warning mode skips invalid directives and retains the recognized prefix of a rule with unexpected trailing tokens. If the file cannot be opened, the built-in fallback is an empty rule set and `default little`. With `VBE_STRICT=1` these diagnostics fail the build. The optional [build-wide symbol check](usage.md#check-rule-names-across-translation-units) detects exact global or function rules whose definitions are absent from the supplied IR modules.
 
 ## Directives
 
@@ -23,24 +26,26 @@ Use one directive per line with two whitespace-separated tokens. Leading and tra
 | `func SYMBOL` | Adds big-endian evidence when local address tracing reaches a pointer argument. Other accesses in the function follow the usual rules. |
 | `func-little SYMBOL` | Skips conversions and mixed-pointer diagnostics for accesses in the named function. It takes precedence over `func` for the same name. Module-level global initializer encoding is separate. |
 | `little-type SUBSTRING` | Adds host-order evidence when the traced `getelementptr` has a named LLVM structure as its source element type and the name contains the substring. |
+| `little-type-exact TYPE_NAME` | Adds host-order evidence for a named source structure type only when the complete IR name matches exactly. |
 
-The complete rule file in the [telemetry example](../examples/telemetry/telemetry.regions) selects two wire objects and keeps unmarked host state little-endian:
+The complete rule file in the [telemetry example](../examples/telemetry/telemetry.regions) selects two wire objects and the function whose pointer parameters carry encoded wire buffers:
 
 ```text
 default little
-global telemetry_request
-global telemetry_reply
+global wire_command
+global wire_reply
+func telemetry_process
 ```
 
-The following entries illustrate host-order exceptions. Replace the names and the type substring with names verified in the IR of the application being ported:
+The following entries illustrate host-order exceptions. Replace the names with names verified in the IR of the application being ported:
 
 ```text
 little host_increment
 func-little host_adapter
-little-type struct.HostConfig
+little-type-exact struct.HostConfig
 ```
 
-`little-type struct.HostConfig` can also match `struct.HostConfigShadow`. The case-sensitive match treats anchors, regular expression operators and wildcards as literal characters. Check the emitted IR before adopting a substring, especially when several translated headers introduce similarly named types. The matcher examines encountered `getelementptr` instructions and constant expressions with a structure source type. Byte-address expressions and alias paths outside the local trace may provide no named structure.
+`little-type struct.HostConfig` can also match `struct.HostConfigShadow`. Use `little-type-exact struct.HostConfig` when only that named type should stay in host order. Legacy substring rules use literal, case-sensitive matching. Check named structure suffixes in the emitted IR after changing headers or compilers. The matcher examines encountered `getelementptr` instructions and constant expressions with a structure source type. Byte-address expressions and alias paths outside the local trace may provide no named structure.
 
 ## Precedence and traces
 
@@ -48,12 +53,12 @@ Access classification first exempts functions named by `func-little`. The pass t
 
 Once the trace is available, VBE diagnoses a detected disagreement between known alternatives. It then resolves the merged evidence in this order:
 
-1. Host-order evidence from `little` or `little-type`.
+1. Host-order evidence from `little`, `little-type` or `little-type-exact`.
 2. A constant global without an explicit `global` directive. Its stored value is treated as a host-order constant.
 3. Explicit big-endian evidence from `global`, the legacy `__vbe_` prefix or a pointer argument selected by `func`.
 4. A traced packed structure source type.
 5. The configured default.
 
-For example, a marked packed global stays host order if `little` also names it. `little-type` is examined only when classifying accesses. Global initialization uses separate logic for eligible writable scalar initializers, with `little` taking precedence over explicit big-endian markers and the default. Leaving an object big endian while marking an accessing function `func-little` can make the accesses disagree with the object's storage. Reserve function exemptions for code whose affected accesses should all use host order.
+For example, a marked packed global stays host order if `little` also names it. Structure rules apply only to accesses. Global initialization uses separate logic for eligible writable scalar initializers, with `little` taking precedence over explicit big-endian markers and the default. Leaving an object big endian while marking an accessing function `func-little` can make accesses disagree with the object's storage. Reserve function exemptions for code whose affected accesses should all use host order.
 
 The trace is local and bounded. For a known mixed-order join, see [diagnosing mixed pointer origins](usage.md#diagnosing-mixed-pointer-origins) for ways to preserve the correct representation on both branches.

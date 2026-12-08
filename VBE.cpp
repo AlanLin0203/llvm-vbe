@@ -12,6 +12,7 @@
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
@@ -39,53 +40,80 @@ static const char *kRegionPrefix = "__vbe_";
 
 // ---- 体外声明表 vbe.regions ----
 struct RegionTable {
-  bool loaded = false;
   bool defaultBig = false; // default big/little
   std::set<std::string> bigGlobals, bigFuncs;       // 显式大端
   std::set<std::string> littleGlobals, littleFuncs; // 例外：小端
   std::set<std::string> littleTypes;                // 例外：小端结构体类型（子串匹配）
+  std::set<std::string> exactLittleTypes;
+  std::vector<std::string> diagnostics;
 };
 
-static std::string trim(const std::string &s) {
-  size_t b = s.find_first_not_of(" \t\r\n");
-  if (b == std::string::npos)
-    return "";
-  size_t e = s.find_last_not_of(" \t\r\n");
-  return s.substr(b, e - b + 1);
+static bool envEnabled(const char *Name) {
+  const char *Value = std::getenv(Name);
+  return Value && StringRef(Value) == "1";
 }
 
-static RegionTable &regions() {
-  static RegionTable T;
-  if (!T.loaded) {
-    T.loaded = true;
-    const char *env = std::getenv("VBE_REGIONS");
-    std::string path = env ? env : "vbe.regions";
-    std::ifstream in(path);
-    std::string line;
-    while (std::getline(in, line)) {
-      std::string t = trim(line);
-      if (t.empty() || t[0] == '#')
-        continue;
-      std::istringstream iss(t);
-      std::string kind, name;
-      if (!(iss >> kind >> name))
-        continue;
-      if (kind == "default" && name == "big")
-        T.defaultBig = true;
-      else if (kind == "default" && name == "little")
-        T.defaultBig = false;
-      else if (kind == "global")
-        T.bigGlobals.insert(name);
-      else if (kind == "func")
-        T.bigFuncs.insert(name);
-      else if (kind == "little")
-        T.littleGlobals.insert(name);
-      else if (kind == "func-little")
-        T.littleFuncs.insert(name);
-      else if (kind == "little-type")
-        T.littleTypes.insert(name);
-    }
+static RegionTable readRegions() {
+  RegionTable T;
+  const char *Env = std::getenv("VBE_REGIONS");
+  std::string Path = Env ? Env : "vbe.regions";
+  if (!Env)
+    T.diagnostics.emplace_back("VBE_REGIONS is unset; checking 'vbe.regions'");
+  std::ifstream Input(Path);
+  if (!Input) {
+    T.diagnostics.push_back("cannot open region file '" + Path + "'");
+    return T;
   }
+
+  std::string Line;
+  unsigned LineNumber = 0;
+  while (std::getline(Input, Line)) {
+    ++LineNumber;
+    std::istringstream Fields(Line);
+    std::string Kind, Name, Trailing;
+    if (!(Fields >> Kind) || Kind[0] == '#')
+      continue;
+
+    auto Warn = [&](StringRef Message) {
+      T.diagnostics.push_back(
+          (Twine(Path) + ":" + Twine(LineNumber) + ": " + Message).str());
+    };
+    if (!(Fields >> Name) || Name[0] == '#') {
+      Warn("missing region rule argument");
+      continue;
+    }
+    if ((Fields >> Trailing) && Trailing[0] != '#')
+      Warn("unexpected tokens after region rule argument");
+
+    if (Kind == "default") {
+      if (Name == "big" || Name == "little")
+        T.defaultBig = Name == "big";
+      else
+        Warn("expected 'default big' or 'default little'");
+    } else if (Kind == "global")
+      T.bigGlobals.insert(Name);
+    else if (Kind == "func")
+      T.bigFuncs.insert(Name);
+    else if (Kind == "little")
+      T.littleGlobals.insert(Name);
+    else if (Kind == "func-little")
+      T.littleFuncs.insert(Name);
+    else if (Kind == "little-type")
+      T.littleTypes.insert(Name);
+    else if (Kind == "little-type-exact")
+      T.exactLittleTypes.insert(Name);
+    else
+      Warn((Twine("unknown region directive '") + Kind + "'").str());
+  }
+  if (Input.bad() || !Input.eof()) {
+    T = RegionTable();
+    T.diagnostics.push_back("cannot read region file '" + Path + "'");
+  }
+  return T;
+}
+
+static const RegionTable &regions() {
+  static const RegionTable T = readRegions();
   return T;
 }
 
@@ -102,11 +130,6 @@ static Type *getSwapIntType(Type *Ty) {
 
 static Function *getBswapFn(Module *M, Type *IntTy) {
   return Intrinsic::getDeclaration(M, Intrinsic::bswap, {IntTy});
-}
-
-static bool envEnabled(const char *Name) {
-  const char *Value = std::getenv(Name);
-  return Value && StringRef(Value) == "1";
 }
 
 static void reportSite(const Module &M, StringRef Symbol, StringRef Kind,
@@ -149,6 +172,14 @@ public:
     }
     bool Changed = false;
     const RegionTable &T = regions();
+    for (const std::string &Message : T.diagnostics)
+      if (envEnabled("VBE_STRICT"))
+        M.getContext().emitError(Twine("VBE: ") + Message);
+      else
+        errs() << "warning: VBE: " << Message << '\n';
+    if (envEnabled("VBE_STRICT") && !T.diagnostics.empty())
+      return PreservedAnalyses::all();
+
     for (GlobalVariable &G : M.globals()) {
       if (G.isConstant() || !G.hasInitializer() || G.isExternallyInitialized())
         continue;
@@ -276,8 +307,10 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
     if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType())) {
       if (ST->isPacked())
         out.packed = true;
-      StringRef sn = ST->getName();
-      if (!sn.empty()) {
+      if (ST->hasName()) {
+        StringRef sn = ST->getName();
+        if (T.exactLittleTypes.count(sn.str()))
+          out.little = true;
         for (const auto &pat : T.littleTypes) {
           if (sn.contains(StringRef(pat))) {
             out.little = true; // 宿主/配置结构体：字段访问一律不交换
@@ -332,6 +365,13 @@ struct AccessOrder {
   StringRef Reason;
 };
 
+static void diagnoseAccess(Instruction &Access, const Twine &Message) {
+  Function &F = *Access.getFunction();
+  F.getContext().diagnose(DiagnosticInfoUnsupported(
+      F, Message, Access.getDebugLoc(),
+      envEnabled("VBE_STRICT") ? DS_Error : DS_Warning));
+}
+
 static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
                                  bool FuncBig, bool FuncLittle) {
   // func-little 是“宿主交互函数”（pthread/sched/socket 等）：
@@ -341,13 +381,8 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
   Prov p;
   SmallPtrSet<Value *, 16> Seen;
   classifyProv(Ptr, Seen, FuncBig, FuncLittle, p);
-  if (p.mixed) {
-    Function &F = *Access.getFunction();
-    bool Strict = envEnabled("VBE_STRICT");
-    F.getContext().diagnose(DiagnosticInfoUnsupported(
-        F, "VBE: ambiguous byte order at a mixed-endian pointer access",
-        Access.getDebugLoc(), Strict ? DS_Error : DS_Warning));
-  }
+  if (p.mixed)
+    diagnoseAccess(Access, "VBE: ambiguous byte order at a mixed-endian pointer access");
   if (p.little)
     return {false, "little-exception"};
   if (p.logical)
@@ -358,6 +393,38 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
     return {true, "packed-field"};
   return regions().defaultBig ? AccessOrder{true, "default-big"}
                               : AccessOrder{false, "default-little"};
+}
+
+static AccessOrder classifyScalarAccess(Instruction &Access, Value *Ptr,
+                                        Type *Ty, bool IsVolatileOrAtomic,
+                                        bool FuncBig, bool FuncLittle) {
+  if (Ty->isPointerTy() || (Ty->isIntegerTy() && Ty->getIntegerBitWidth() <= 8))
+    return {false, {}};
+
+  AccessOrder Order = classifyAccess(Access, Ptr, FuncBig, FuncLittle);
+  if (!Order.Swap)
+    return Order;
+  if (IsVolatileOrAtomic) {
+    diagnoseAccess(Access, "VBE: selected volatile or atomic access left unchanged");
+    return {false, {}};
+  }
+  if (!getSwapIntType(Ty)) {
+    diagnoseAccess(Access, "VBE: selected access with unsupported value type left unchanged");
+    return {false, {}};
+  }
+  return Order;
+}
+
+static void checkUnconvertedTransfer(CallInst &Call, bool FuncBig,
+                                     bool FuncLittle, bool IsVolatile) {
+  if (const auto *Length = dyn_cast<ConstantInt>(Call.getArgOperand(2)))
+    if (Length->isZero())
+      return;
+
+  AccessOrder Dst = classifyAccess(Call, Call.getArgOperand(0), FuncBig, FuncLittle);
+  AccessOrder Src = classifyAccess(Call, Call.getArgOperand(1), FuncBig, FuncLittle);
+  if (Dst.Swap != Src.Swap || (IsVolatile && Dst.Swap))
+    diagnoseAccess(Call, "VBE: unsupported memory transfer left unchanged");
 }
 
 // 推断定长 memcpy 目的缓冲区的“标量元素类型”。
@@ -401,16 +468,13 @@ static Type *getMemcpyScalarElementType(Value *Ptr, uint64_t Len,
 // 再拷贝到大端遥测缓冲区。两边都是大端的 memcpy 不做任何处理。
 static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
                                   bool FuncLittle) {
-  Function *Callee = CI->getCalledFunction();
-  if (!Callee || Callee->getIntrinsicID() != Intrinsic::memcpy)
+  if (cast<MemCpyInst>(CI)->isVolatile()) {
+    checkUnconvertedTransfer(*CI, FuncBig, FuncLittle, true);
     return false;
+  }
 
   auto *LenC = dyn_cast<ConstantInt>(CI->getArgOperand(2));
-  if (!LenC)
-    return false;
-
-  uint64_t Len = LenC->getZExtValue();
-  if (Len == 0)
+  if (LenC && LenC->isZero())
     return false;
 
   Value *Dst = CI->getArgOperand(0);
@@ -419,17 +483,21 @@ static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
   AccessOrder SrcOrder = classifyAccess(*CI, Src, FuncBig, FuncLittle);
   if (DstOrder.Swap == SrcOrder.Swap)
     return false;
+  if (!LenC || LenC->getValue().getActiveBits() > 64) {
+    diagnoseAccess(*CI, "VBE: cross-order memcpy without a supported constant length left unchanged");
+    return false;
+  }
 
+  uint64_t Len = LenC->getZExtValue();
   uint64_t Count = 0;
   Type *ElemTy =
       getMemcpyScalarElementType(Dst, Len, M->getDataLayout(), Count);
-  if (!ElemTy || Count == 0 || Count > 65536)
+  if (!ElemTy || Count == 0 || Count > 65536) {
+    diagnoseAccess(*CI, "VBE: cross-order memcpy with unresolved or unsupported elements left unchanged");
     return false;
+  }
 
   Type *IntTy = getSwapIntType(ElemTy);
-  if (!IntTy)
-    return false;
-
   Instruction *InsertPt = CI->getNextNode();
   if (!InsertPt)
     return false;
@@ -468,8 +536,12 @@ public:
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     Module *M = F.getParent();
     bool Changed = false;
-    bool FuncBig = regions().bigFuncs.count(F.getName().str()) > 0;
-    bool FuncLittle = regions().littleFuncs.count(F.getName().str()) > 0;
+    const RegionTable &T = regions();
+    if ((envEnabled("VBE_STRICT") && !T.diagnostics.empty()) ||
+        T.littleFuncs.count(F.getName().str()))
+      return PreservedAnalyses::all();
+    bool FuncBig = T.bigFuncs.count(F.getName().str()) > 0;
+    constexpr bool FuncLittle = false;
     std::vector<CallInst *> Memcpys;
 
     for (BasicBlock &BB : F) {
@@ -477,9 +549,10 @@ public:
         if (auto *LI = dyn_cast<LoadInst>(&I)) {
           Type *Ty = LI->getType();
           Type *IntTy = getSwapIntType(Ty);
-          AccessOrder Order = IntTy ? classifyAccess(I, LI->getPointerOperand(),
-                                                    FuncBig, FuncLittle)
-                                    : AccessOrder{false, {}};
+          AccessOrder Order =
+              classifyScalarAccess(I, LI->getPointerOperand(), Ty,
+                                   LI->isVolatile() || LI->isAtomic(),
+                                   FuncBig, FuncLittle);
           if (Order.Swap) {
             std::vector<User *> OldUsers;
             for (User *U : LI->users())
@@ -507,9 +580,10 @@ public:
           Value *Val = SI->getValueOperand();
           Type *Ty = Val->getType();
           Type *IntTy = getSwapIntType(Ty);
-          AccessOrder Order = IntTy ? classifyAccess(I, SI->getPointerOperand(),
-                                                    FuncBig, FuncLittle)
-                                    : AccessOrder{false, {}};
+          AccessOrder Order =
+              classifyScalarAccess(I, SI->getPointerOperand(), Ty,
+                                   SI->isVolatile() || SI->isAtomic(),
+                                   FuncBig, FuncLittle);
           if (Order.Swap) {
             IRBuilder<> B(&I); // 插在 store 之前
             Function *Bswap = getBswapFn(M, IntTy);
@@ -525,10 +599,24 @@ public:
             reportSite(*M, F.getName(), "store", Order.Reason, 1);
             Changed = true;
           }
+        } else if (auto *Atomic = dyn_cast<AtomicRMWInst>(&I)) {
+          classifyScalarAccess(I, Atomic->getPointerOperand(),
+                               Atomic->getValOperand()->getType(), true,
+                               FuncBig, FuncLittle);
+        } else if (auto *Atomic = dyn_cast<AtomicCmpXchgInst>(&I)) {
+          classifyScalarAccess(I, Atomic->getPointerOperand(),
+                               Atomic->getCompareOperand()->getType(), true,
+                               FuncBig, FuncLittle);
         } else if (auto *CI = dyn_cast<CallInst>(&I)) {
           Function *Callee = CI->getCalledFunction();
           if (Callee && Callee->getIntrinsicID() == Intrinsic::memcpy)
             Memcpys.push_back(CI);
+          else if (auto *Transfer = dyn_cast<AnyMemTransferInst>(CI))
+            checkUnconvertedTransfer(*CI, FuncBig, FuncLittle,
+                                     Transfer->isVolatile());
+          else if (Callee && CI->arg_size() == 3 &&
+                   (Callee->getName() == "memcpy" || Callee->getName() == "memmove"))
+            checkUnconvertedTransfer(*CI, FuncBig, FuncLittle, false);
         }
       }
     }

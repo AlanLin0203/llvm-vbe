@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Check exact global and function rules against a set of LLVM 14 modules."""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+SYMBOL = r'(?P<name>"(?:\\[0-9a-fA-F]{2}|[^"\\])*"|[-A-Za-z$._][-A-Za-z$._0-9]*)'
+FUNCTION = re.compile(rf'^define .+?@{SYMBOL}\s*\(')
+GLOBAL = re.compile(
+    rf'^@{SYMBOL}\s*=\s*(?P<qualifiers>.*?)(?<!\S)(?P<kind>global|constant|alias|ifunc)\s')
+RULES = {'global': 'global', 'little': 'global', 'func': 'function', 'func-little': 'function'}
+
+
+def decode_name(name):
+    if not name.startswith('"'):
+        return name
+    quoted = name[1:-1].encode('utf-8', errors='surrogateescape')
+    return re.sub(rb'\\([0-9a-fA-F]{2})', lambda value: bytes([int(value[1], 16)]), quoted).decode(
+        'utf-8', errors='surrogateescape')
+
+
+def read_rules(path):
+    with path.open(encoding='utf-8', errors='surrogateescape') as stream:
+        for number, line in enumerate(stream, 1):
+            if line.lstrip().startswith('#'):
+                continue
+            fields = line.split(None, 2)
+            if len(fields) >= 2 and fields[0] in RULES and not fields[1].startswith('#'):
+                yield number, fields[0], fields[1]
+
+
+def read_symbols(opt, path, symbols):
+    # Round-trip assembly and bitcode through LLVM so definitions have the same layout.
+    ir = subprocess.check_output([opt, '-S', str(path.resolve()), '-o', '-'],
+                                 encoding='utf-8', errors='surrogateescape')
+    for line in ir.splitlines():
+        if match := FUNCTION.match(line):
+            symbols['function'].add(decode_name(match['name']))
+        elif ((match := GLOBAL.match(line))
+              and match['kind'] in ('global', 'constant')
+              and {'external', 'extern_weak'}.isdisjoint(match['qualifiers'].split())):
+            symbols['global'].add(decode_name(match['name']))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('regions', type=Path, help='region rule file')
+    parser.add_argument('modules', nargs='+', type=Path, help='all relevant pre-pass .ll or .bc modules')
+    parser.add_argument('--opt', default='opt-14', help='path to LLVM 14 opt (default: opt-14)')
+    parser.add_argument('--strict', action='store_true', help='exit nonzero for unmatched exact rules')
+    args = parser.parse_args()
+
+    symbols = {'global': set(), 'function': set()}
+    try:
+        rules = list(read_rules(args.regions))
+        for path in args.modules:
+            read_symbols(args.opt, path, symbols)
+    except (OSError, subprocess.CalledProcessError) as error:
+        parser.exit(2, f'check_region_symbols: {error}\n')
+
+    unmatched = 0
+    for number, kind, name in rules:
+        scope = RULES[kind]
+        if name in symbols[scope]:
+            continue
+        unmatched += 1
+        level = 'error' if args.strict else 'warning'
+        print(f'{args.regions}:{number}: {level}: no LLVM {scope} match for {kind} {name!r}',
+              file=sys.stderr)
+    print(f'Checked {len(rules)} exact rules in {len(args.modules)} module(s): {unmatched} unmatched')
+    return int(args.strict and unmatched > 0)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

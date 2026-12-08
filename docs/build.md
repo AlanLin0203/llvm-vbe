@@ -1,6 +1,6 @@
 # Build and verify VBE
 
-The evaluated native host was x86-64 Ubuntu 22.04.5 LTS under WSL2. The build used the distribution LLVM and Clang 14.0.0 packages and CMake 3.22.1. CMake 3.20 is the minimum configured in the source. Build the plugin against the LLVM installation used by the tools loading it. The evaluated IR uses LLVM 14 typed pointers.
+The evaluated native host was x86-64 Ubuntu 22.04.5 LTS under WSL2. The build used the distribution LLVM and Clang 14.0.0 packages and CMake 3.22.1. CMake 3.20 is the minimum configured in the source. Build the plugin against LLVM 14 from the same installation as the Clang and opt executables. The evaluated IR uses LLVM 14 typed pointers.
 
 On Ubuntu 22.04, install the development packages:
 
@@ -21,7 +21,7 @@ plugin="$PWD/build/VBE.so"
 sha256sum "$plugin"
 ```
 
-The evaluated plugin binary had SHA-256 `41549cab2bb0513ea596e32acc8e87f81fbff259695e37be70f6833cd9350b87`. Compare this digest when checking a copy of that binary. A locally rebuilt plugin may have a different digest when toolchain, CMake configuration or build inputs differ. Verify a local build with the public tests below.
+Check a distributed experiment binary against the digest for its revision in the reproduction package. A locally rebuilt plugin may have a different digest when the toolchain, CMake configuration or build inputs differ. The public tests check a local build's behavior.
 
 ```sh
 for opt in -O0 -O1 -O2 -O3; do
@@ -32,6 +32,8 @@ VBE_REGIONS=/dev/null opt-14 -load-pass-plugin "$plugin" -passes=vbe \
     | FileCheck-14 tests/public/memcpy_alignment.ll
 python3 examples/telemetry/run.py "$plugin"
 ```
+
+The repository's [LLVM 14 workflow](../.github/workflows/llvm14.yml) invokes `bash tools/check_public.sh`, which includes the commands above and checks the telemetry region symbols across all three modules. The [reproduction guide](reproduction.md) lists the expected outputs and benchmark commands.
 
 The packed-record benchmark compares the generated code and process CPU time against explicit conversions. Run `python3 tests/public/benchmark.py "$plugin" --opt-level=-O3`. See the [telemetry example](../examples/telemetry/README.md) for reproducible replay and other measurements.
 

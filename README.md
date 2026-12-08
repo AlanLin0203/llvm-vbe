@@ -8,6 +8,7 @@ Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endia
 - [Usage and CLI](docs/usage.md) for Clang, `opt`, diagnostics and transformation reports
 - [Region file reference](docs/regions.md) for grammar, precedence and conflict handling
 - [Telemetry example](examples/telemetry/README.md) for the public byte-level replay, optional big-endian reference, coverage and performance runs
+- [Reproduction guide](docs/reproduction.md) for the expected test output, benchmark commands and public evidence map
 
 ## Quick start
 
@@ -19,7 +20,7 @@ cmake --build build --parallel
 python3 examples/telemetry/run.py "$PWD/build/VBE.so"
 ```
 
-The telemetry example checks each protocol reply against a Python oracle. For an existing application, start with `default little` and explicitly mark the required wire regions. Recompile affected translation units after adjusting rules. In CI, build the application with `VBE_STRICT=1` to reject detected mixed-order origins, then run byte-level tests. Strict checking is limited to ambiguities within the pass's analysis.
+The telemetry example checks 110 replies against a Python oracle at each optimization level from `-O0` to `-O3`. For an existing application, start with `default little` and mark the wire regions. Recompile affected translation units after changing the rules. The [CI setup](docs/usage.md#ci-checks) shows how to combine rule validation, symbol checks, a strict build and byte-level tests.
 
 ## Supported and unsupported constructs
 
@@ -31,9 +32,23 @@ The telemetry example checks each protocol reply against a Python oracle. For an
 | Copies within one order | Leaves `llvm.memcpy` unchanged when source and destination are classified in the same order. No byte swaps are inserted. |
 | General raw copies or uninitialized representation bytes | Cross-order conversion of byte buffers, padding, arbitrary layouts or uninitialized data is unsupported. The pass can leave unsupported copies unchanged. |
 | Bitfields, general union or aggregate layouts, vectors | Representation changes are outside the supported contract. A packed scalar field is a distinct case and can contribute byte-order evidence. |
-| Volatile or atomic accesses, MMIO | Device and synchronization semantics are outside the supported contract. A scalar opcode can still be transformed if its address is classified as big endian. Keep these regions in host order or separate them from the converted code. |
+| Volatile or atomic accesses, MMIO | Detected selected volatile or atomic accesses remain unchanged and produce a diagnostic. Other MMIO may be indistinguishable from ordinary memory in IR. Isolate device and synchronization operations. |
 | `memmove`, `memset`, inline assembly | Byte-order behavior is outside the supported contract. |
 | General interprocedural aliasing, LTO | The pass uses bounded local tracing. Keep LTO disabled for evaluated use. |
+
+## Supported toolchains and maintenance
+
+| Toolchain | Status |
+| --- | --- |
+| LLVM and Clang 14, typed pointers, x86-64 Linux | Currently supported. The test workflow uses Ubuntu 22.04 and exercises Clang and `opt` at the public coverage levels. |
+| LLVM and Clang 15–16 | Untested. These versions default to opaque pointers. |
+| LLVM and Clang 17 and later | Unsupported. An opaque-pointer port must derive element types from IR operations, allocations and declarations. |
+
+The [LLVM pointer migration guide](https://llvm.org/docs/OpaquePointers.html) describes how to obtain types from individual operations. For VBE, a migration must recover the scalar type for each supported copy, diagnose unresolved copies and pass the byte oracle, alignment and rule tests before adding a supported LLVM version.
+
+The [CI workflow](.github/workflows/llvm14.yml) builds and runs public LLVM 14 checks. To run the same checks locally, use `bash tools/check_public.sh` from the source directory after installing the prerequisites. The optional QEMU reference and timing experiments can be run separately.
+
+Use the [issue tracker](https://github.com/AlanLin0203/llvm-vbe/issues) for compiler compatibility and reproducibility reports. Include the tool versions, optimization level, a minimal public fixture and any relevant report rows. For code changes, include a test if the change affects conversion or diagnostic behavior. Release snapshots should identify the exact Git revision, tested toolchain and artifact checksums. Keep a prior snapshot available when a tested artifact depends on it.
 
 ## License
 

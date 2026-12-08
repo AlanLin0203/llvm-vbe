@@ -1,2 +1,4 @@
 default big
+# The constant contains an already-encoded wire image, not native scalars.
+global input
 little host_increment

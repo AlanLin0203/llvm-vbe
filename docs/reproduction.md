@@ -1,0 +1,47 @@
+# Reproduce the public experiments
+
+The public inputs are synthetic. The telemetry and packed-record runners generate their fixtures and calculate their expected outputs independently of the plugin. A reproduction package, when distributed with the paper, contains a source snapshot, the evaluated native plugin, benchmark JSON records and a SHA-256 manifest. The table identifies the parts of the paper that can be checked with these materials.
+
+| Paper item | Public evidence and reproduction scope |
+| --- | --- |
+| Fig. 1, software architecture | The diagram describes the pipeline. The source and CLI example show how its stages are used. |
+| Table 1, related tools | The cited papers and compiler manual support the qualitative descriptions. |
+| Tables 2–3, rule grammar and diagnostics | The rule and usage manuals document the implemented cases. Run the public checks to verify the exercised parser, diagnostic and transformation behavior. |
+| Table 4, QEMU and native VBE | The telemetry runner can repeat the comparison with a big-endian AArch64 musl GCC toolchain and QEMU user mode. The package records the paired observations and tool versions. |
+| Table 5, native execution and build timings | Use the public telemetry sources and runner. GNU time is required for peak RSS. The package records the individual pairs. |
+| Satellite replay (Table 6) | The article supplies aggregate results. Case sources, rule file, replay scripts, inputs, captures and case-specific oracle are restricted. The public fixtures and the standalone oracle are independent of this case. |
+
+## Quick start
+
+Use x86-64 Linux and the LLVM 14 prerequisites in the [build guide](build.md). From the repository root or the extracted package, run:
+
+```sh
+bash tools/check_public.sh
+```
+
+This builds a Release plugin and runs the public tests and a build-wide check of the example's named region rules. Each of the four optimization levels from `-O0` through `-O3` should print a line like this:
+
+```text
+-O3: VBE matched 110/110 replies of 28 bytes, including CRCs. Truncated input rejected. Uninstrumented x86 differed on 110/110 replies.
+```
+
+The scalar test should show `record/vbe: PASS matched=True` and `record/manual: PASS matched=True`. The corresponding record is 35 bytes. The plain build is an intentional byte-order mismatch control, so `record/plain: PASS matched=False` is expected. The alignment check succeeds silently. If the optional QEMU tools are supplied to the telemetry runner, it should additionally report 110 exact reference replies at each requested optimization level.
+
+If the package contains `SHA256SUMS`, run `sha256sum -c SHA256SUMS` before using its binary. For a fresh build, verify the new binary with the tests above. Its SHA-256 can differ if the toolchain, build paths or build options differ.
+
+## Timing and coverage
+
+Run these commands from the same directory. Supply the paths to the optional tools if running the QEMU comparison. The [telemetry guide](../examples/telemetry/README.md) explains the controls and tool requirements.
+
+```sh
+plugin="$PWD/build/VBE.so"
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --native-json native.json
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --compile-json build.json
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --benchmark-json qemu.json \
+    --cross-cc /path/to/aarch64_be-linux-musl-gcc --qemu /path/to/qemu-aarch64_be
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --coverage
+python3 tests/public/benchmark.py "$plugin" --opt-level=-O2
+python3 tests/public/benchmark.py "$plugin" --opt-level=-O3
+```
+
+The telemetry timings default to twelve alternating pairs after warm-up. Each execution run consumes 550,000 requests. The JSON records include individual samples and first quartile, median and third quartile. The packed-record benchmark checks the same bytes for manual and VBE variants and compares the generated code. The byte checks and reported control behavior should match. Timing and memory numbers vary across hosts and tool builds. The same-input native timing includes differences in application work because the plain control rejects the request magic before CRC and command processing.

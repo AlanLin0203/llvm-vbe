@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Run from the repository root in the LLVM 14 build environment.
+set -euo pipefail
+
+build_dir=${1:-build}
+cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
+    -DLLVM_DIR="$(llvm-config-14 --cmakedir)"
+cmake --build "$build_dir" --parallel
+plugin="$(realpath "$build_dir")/VBE.so"
+
+for opt in -O0 -O1 -O2 -O3; do
+    python3 tests/public/run.py "$plugin" --opt-level="$opt"
+done
+VBE_REGIONS=/dev/null opt-14 -load-pass-plugin "$plugin" -passes=vbe \
+    -verify-each -S tests/public/memcpy_alignment.ll \
+    | FileCheck-14 tests/public/memcpy_alignment.ll
+VBE_STRICT=1 python3 examples/telemetry/run.py "$plugin"
+
+# Inventory all public telemetry translation units before applying VBE.
+ir_dir="$(mktemp -d)"
+trap 'rm -r -- "$ir_dir"' EXIT
+for source in main wire engine; do
+    clang-14 -O0 -S -emit-llvm "examples/telemetry/$source.c" \
+        -o "$ir_dir/$source.ll"
+done
+python3 tools/check_region_symbols.py --strict \
+    examples/telemetry/telemetry.regions "$ir_dir/"*.ll
+
+cat >"$ir_dir/declarations.ll" <<'EOF'
+@external_data = external global i32
+@weak_data = extern_weak global i32
+declare void @external_function()
+EOF
+printf '%s\n' 'global external_data' 'little weak_data' 'func external_function' \
+    >"$ir_dir/declarations.regions"
+if python3 tools/check_region_symbols.py --strict \
+    "$ir_dir/declarations.regions" "$ir_dir/declarations.ll" >"$ir_dir/audit.log" 2>&1; then
+    printf '%s\n' 'Declaration-only rules unexpectedly matched' >&2
+    exit 1
+fi
+grep -F '3 unmatched' "$ir_dir/audit.log"

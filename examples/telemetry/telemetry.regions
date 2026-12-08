@@ -2,3 +2,5 @@
 default little
 global wire_command
 global wire_reply
+# Both pointer arguments carry already-encoded bytes at the stream boundary.
+func telemetry_process

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the synthetic record, scalar initializers, and ambiguity diagnostics."""
+"""Check synthetic records, scalar initializers, region and access diagnostics."""
 
 import argparse
 import os
@@ -51,13 +51,91 @@ def run_example(binary, compilation):
     return subprocess.check_output([str(binary)])
 
 
+def check_diagnostics(opt, work, plugin):
+    def transform(region_file=None, *, strict=False):
+        environment = {**os.environ, "VBE_REPORT": "1", "VBE_STRICT": str(int(strict))}
+        if region_file is None:
+            environment.pop("VBE_REGIONS", None)
+        else:
+            environment["VBE_REGIONS"] = str(region_file)
+        return subprocess.run(
+            [opt, "-load-pass-plugin", str(plugin), "-passes=vbe", "-verify-each",
+             "-S", str(SOURCE_DIR / "diagnostics.ll"), "-o", "-"],
+            env=environment, cwd=work, capture_output=True, text=True,
+        )
+
+    region_file = work / "checked.regions"
+    region_file.write_text(
+        "default little # inline comment\n"
+        "global wire\nglobal wire_bytes\nglobal wire_vector\n"
+        "little-type-exact struct.HostConfig\n",
+        encoding="ascii",
+    )
+    normal = transform(region_file)
+    strict = transform(region_file, strict=True)
+    missing = work / "missing.regions"
+    missing_warn = transform(missing)
+    missing_strict = transform(missing, strict=True)
+    unset = transform()
+    (work / "vbe.regions").write_text("default little\n", encoding="ascii")
+    fallback = transform()
+    malformed_file = work / "malformed.regions"
+    malformed_cases = (
+        ("default middle", "expected 'default big' or 'default little'"),
+        ("unknown yes", "unknown region directive"),
+        ("func", "missing region rule argument"),
+        ("default little extra", "unexpected tokens after region rule argument"),
+    )
+    # opt stops on the first LLVM error, so check each malformed rule separately.
+    malformed_rejected = True
+    for rule, message in malformed_cases:
+        malformed_file.write_text(rule + "\n", encoding="ascii")
+        result = transform(malformed_file, strict=True)
+        malformed_rejected &= result.returncode != 0 and message in result.stderr
+
+    warnings = (
+        "selected volatile or atomic access left unchanged",
+        "selected access with unsupported value type left unchanged",
+        "cross-order memcpy without a supported constant length left unchanged",
+        "cross-order memcpy with unresolved or unsupported elements left unchanged",
+        "unsupported memory transfer left unchanged",
+    )
+    report_names = [line.split("\t")[2] for line in normal.stderr.splitlines()
+                    if line.startswith("VBE_REPORT\t")]
+
+    def has_diagnostic(result, severity, message):
+        return any(line.startswith(f"{severity}: ") and f"VBE: {message}" in line
+                   for line in result.stderr.splitlines())
+
+    return {
+        "unsupported-warning": normal.returncode == 0 and
+            all(has_diagnostic(normal, "warning", message) for message in warnings),
+        "unsupported-strict": strict.returncode != 0 and
+            any(has_diagnostic(strict, "error", message) for message in warnings),
+        "exact-type": report_names == ["shadow_wire"],
+        "missing-warning": missing_warn.returncode == 0 and
+            "warning: VBE: cannot open region file" in missing_warn.stderr,
+        "missing-strict": missing_strict.returncode != 0 and
+            "error: VBE: cannot open region file" in missing_strict.stderr,
+        "unset-without-fallback": unset.returncode == 0 and
+            "warning: VBE: VBE_REGIONS is unset" in unset.stderr and
+            "warning: VBE: cannot open region file" in unset.stderr,
+        "unset-with-fallback": fallback.returncode == 0 and
+            "warning: VBE: VBE_REGIONS is unset" in fallback.stderr and
+            "cannot open region file" not in fallback.stderr,
+        "malformed-strict": malformed_rejected,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plugin", type=Path, help="path to VBE.so built with LLVM 14")
     parser.add_argument("--clang", default="clang-14")
+    parser.add_argument("--opt", default="opt-14")
     parser.add_argument("--opt-level", choices=("-O0", "-O1", "-O2", "-O3"), default="-O0")
     args = parser.parse_args()
-    plugin_flags = [f"-fpass-plugin={args.plugin.resolve(strict=True)}"]
+    plugin = args.plugin.resolve(strict=True)
+    plugin_flags = [f"-fpass-plugin={plugin}"]
     failed = False
     with tempfile.TemporaryDirectory(prefix="vbe-public-") as temp:
         work = Path(temp)
@@ -97,6 +175,9 @@ def main():
             observed = actual.get(key)
             print(f"boundary/{key}: expected={expected} observed={observed}")
             failed |= observed != expected
+        for detail, passed in check_diagnostics(args.opt, work, plugin).items():
+            print(f"diagnostics/{detail}: {'PASS' if passed else 'FAIL'}")
+            failed |= not passed
         print(f"record/expected: {EXPECTED_RECORD.hex()}")
     return int(failed)
 
