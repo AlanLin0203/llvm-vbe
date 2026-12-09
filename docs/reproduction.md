@@ -8,7 +8,7 @@ The public inputs are synthetic. The telemetry and packed-record runners generat
 | Table 1, related tools | The cited papers and compiler manual support the qualitative descriptions. |
 | Tables 2–3, rule grammar and diagnostics | The rule and usage manuals document the implemented cases. Run the public checks to verify the exercised parser, diagnostic and transformation behavior. |
 | Table 4, QEMU and native VBE | The telemetry runner can repeat the comparison with a big-endian AArch64 musl GCC toolchain and QEMU user mode. The package records the paired observations and tool versions. |
-| Table 5, equivalent native execution and build timings | The VBE and explicit-conversion telemetry variants run the same workload and accept the same oracle. An additional plain x86 build is the unconverted control for build timings and the negative control for bytes. GNU time is required for peak RSS. The package records the individual pairs. |
+| Table 5, equivalent native execution and build timings | The execution rows use `telemetry-manual-O3.json` (`--manual-json`) and the build row uses `telemetry-build-O3.json` (`--compile-json`). GNU time supplies peak RSS. The unconverted x86 timing in `telemetry-native-O3.json` measures the negative control and is not used for this table. |
 | Satellite replay (Table 6) | The article supplies aggregate results. Case sources, rule file, replay scripts, inputs, captures and case-specific oracle are restricted. The public fixtures and the standalone oracle are independent of this case. |
 
 ## Quick start
@@ -35,14 +35,15 @@ Run these commands from the same directory. Supply the paths to the optional too
 
 ```sh
 plugin="$PWD/build/VBE.so"
-python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --native-json native.json
-VBE_STRICT=1 python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --manual-json manual.json
-python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --compile-json build.json
-python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --benchmark-json qemu.json \
+export VBE_STRICT=1 VBE_REPORT=0
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --native-json telemetry-native-O3.json
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --manual-json telemetry-manual-O3.json
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --compile-json telemetry-build-O3.json
+python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --benchmark-json telemetry-qemu-O3.json \
     --cross-cc /path/to/aarch64_be-linux-musl-gcc --qemu /path/to/qemu-aarch64_be
 python3 examples/telemetry/run.py "$plugin" --opt-level=-O3 --coverage
 python3 tests/public/benchmark.py "$plugin" --opt-level=-O2
 python3 tests/public/benchmark.py "$plugin" --opt-level=-O3
 ```
 
-The telemetry timings default to twelve alternating pairs after warm-up. Each execution run consumes 550,000 requests. The JSON records include individual samples and first quartile, median and third quartile. The packed-record benchmark checks the same bytes for manual and VBE variants and compares the generated code. The byte checks and reported control behavior should match. Timing and memory numbers vary across hosts and tool builds. Use the manual comparison for a workload-equivalent native timing. The optional plain comparison measures different execution paths because the unconverted build rejects the request magic before CRC and command processing.
+The telemetry timings use twelve alternating pairs after warm-up. Each execution run consumes 550,000 requests. Use `--cpu 10` to select the logical CPU used for the original measurements when it is available. Without this option the runner picks the highest available logical CPU. The JSON records include individual samples and first quartile, median and third quartile. The packed-record benchmark checks the same bytes for manual and VBE variants and compares the generated code. Timing and memory numbers vary across hosts and tool builds. The optional plain comparison measures the application path that rejects the request magic before CRC and command processing.

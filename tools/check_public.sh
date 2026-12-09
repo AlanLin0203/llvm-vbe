@@ -19,6 +19,19 @@ VBE_STRICT=1 python3 examples/telemetry/run.py "$plugin"
 # Inventory all public telemetry translation units before applying VBE.
 ir_dir="$(mktemp -d)"
 trap 'rm -r -- "$ir_dir"' EXIT
+range_fixture=tests/public/memcpy_range.ll
+VBE_REGIONS=/dev/null VBE_STRICT=0 opt-14 -load-pass-plugin "$plugin" \
+    -passes=vbe -verify-each -S "$range_fixture" \
+    >"$ir_dir/range.ll" 2>"$ir_dir/range.warn"
+FileCheck-14 --check-prefix=IR "$range_fixture" <"$ir_dir/range.ll"
+FileCheck-14 --check-prefix=WARN "$range_fixture" <"$ir_dir/range.warn"
+if VBE_REGIONS=/dev/null VBE_STRICT=1 opt-14 -load-pass-plugin "$plugin" \
+    -passes=vbe -disable-output "$range_fixture" 2>"$ir_dir/range.err"; then
+    printf '%s\n' 'Strict mode accepted an out-of-range cross-order copy' >&2
+    exit 1
+fi
+FileCheck-14 --check-prefix=ERR "$range_fixture" <"$ir_dir/range.err"
+
 for source in main wire engine; do
     clang-14 -O0 -S -emit-llvm "examples/telemetry/$source.c" \
         -o "$ir_dir/$source.ll"

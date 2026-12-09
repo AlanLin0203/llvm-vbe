@@ -1,7 +1,7 @@
 // Virtual Big-Endian: encode selected C storage in big-endian order on a
 // little-endian target. The region-file syntax is documented in the README.
 //
-// The module pass encodes supported scalar initializers. The
+// The module pass encodes supported scalar and scalar-array initializers. The
 // function pass converts loads, stores and selected fixed-length copies.
 
 #include "llvm/IR/Argument.h"
@@ -10,6 +10,7 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/GetElementPtrTypeIterator.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -26,6 +27,7 @@
 #include "llvm/Support/raw_ostream.h"
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
@@ -164,6 +166,23 @@ static void reportSite(const Module &M, StringRef Symbol, StringRef Kind,
 }
 
 static Constant *encodeInitializer(Constant *Initializer) {
+  if (Initializer->isNullValue() || isa<UndefValue>(Initializer) ||
+      isa<PoisonValue>(Initializer))
+    return Initializer;
+  if (auto *Array = dyn_cast<ArrayType>(Initializer->getType())) {
+    SmallVector<Constant *, 8> Elements;
+    for (uint64_t I = 0; I < Array->getNumElements(); ++I) {
+      Constant *Element = Initializer->getAggregateElement(
+          ConstantInt::get(Type::getInt64Ty(Initializer->getContext()), I));
+      Constant *Encoded = Element ? encodeInitializer(Element) : nullptr;
+      if (!Encoded)
+        return nullptr;
+      Elements.push_back(Encoded);
+    }
+    return ConstantArray::get(Array, Elements);
+  }
+  if (!getSwapIntType(Initializer->getType()))
+    return nullptr;
   if (auto *CI = dyn_cast<ConstantInt>(Initializer))
     return ConstantInt::get(CI->getContext(), CI->getValue().byteSwap());
   if (auto *CF = dyn_cast<ConstantFP>(Initializer)) {
@@ -172,6 +191,14 @@ static Constant *encodeInitializer(Constant *Initializer) {
     return ConstantFP::get(CF->getContext(), Encoded);
   }
   return nullptr;
+}
+
+static void diagnoseInitializer(GlobalVariable &G, StringRef Message) {
+  auto Text = (Twine("VBE: ") + Message + " @" + G.getName()).str();
+  if (envEnabled("VBE_STRICT"))
+    G.getContext().emitError(Text);
+  else
+    errs() << "warning: " << Text << '\n';
 }
 
 class VBEInitializersPass : public PassInfoMixin<VBEInitializersPass> {
@@ -200,34 +227,24 @@ public:
 
       Type *Ty = G.getValueType();
       if (G.isConstant() && !getSwapIntType(Ty) && !isByteStorage(Ty)) {
-        auto Message = "VBE: unsupported selected read-only global @" + Name;
-        if (envEnabled("VBE_STRICT"))
-          M.getContext().emitError(Message);
-        else
-          errs() << "warning: " << Message << '\n';
+        diagnoseInitializer(G, "unsupported selected read-only global");
         continue;
       }
       if (!G.hasInitializer() || G.isExternallyInitialized())
         continue;
 
       Constant *Init = G.getInitializer();
-      if (Init->isNullValue())
+      if (Init->isNullValue() || isByteStorage(Ty))
         continue;
-      if (!getSwapIntType(Ty)) {
-        if (ExplicitBig && !isByteStorage(Ty) &&
-            (Ty->isAggregateType() || Ty->isVectorTy()))
-          errs() << "VBE warning: unsupported aggregate or vector initializer for @"
-                 << G.getName() << '\n';
-        continue;
-      }
       if (Constant *Encoded = encodeInitializer(Init)) {
-        G.setInitializer(Encoded);
-        reportSite(M, G.getName(), "initializer",
-                   ExplicitBig ? "explicit-big" : "default-big", 1);
-        Changed = true;
-      } else {
-        errs() << "VBE warning: unsupported scalar initializer for @"
-               << G.getName() << '\n';
+        if (Encoded != Init) {
+          G.setInitializer(Encoded);
+          reportSite(M, G.getName(), "initializer",
+                     ExplicitBig ? "explicit-big" : "default-big", 1);
+          Changed = true;
+        }
+      } else if (getSwapIntType(Ty) || Ty->isAggregateType() || Ty->isVectorTy()) {
+        diagnoseInitializer(G, "unsupported selected nonzero initializer");
       }
     }
     return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
@@ -308,18 +325,16 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
   }
   // -O0 下指针形参常被 spill 到 alloca：回追被存入的值。
   if (auto *AI = dyn_cast<AllocaInst>(V)) {
+    // Values stored in a scalar slot do not determine its storage order.
+    if (!AI->getAllocatedType()->isPointerTy())
+      return;
     SmallVector<Value *, 4> Stored;
     for (User *U : AI->users()) {
       auto *SI = dyn_cast<StoreInst>(U);
       if (SI && SI->getPointerOperand() == AI)
         Stored.push_back(SI->getValueOperand());
     }
-    if (AI->getAllocatedType()->isPointerTy())
-      MergePaths(ArrayRef<Value *>(Stored));
-    else {
-      for (Value *StoredValue : Stored)
-        classifyProv(StoredValue, Seen, FuncBig, FuncLittle, out, Depth + 1);
-    }
+    MergePaths(ArrayRef<Value *>(Stored));
     return;
   }
   if (auto *GEP = dyn_cast<GEPOperator>(V)) {
@@ -451,9 +466,24 @@ static void checkUnconvertedTransfer(CallInst &Call, bool FuncBig,
     diagnoseAccess(Call, "VBE: unsupported memory transfer left unchanged");
 }
 
-// 推断定长 memcpy 缓冲区的“标量元素类型”。
-// 例如 [19 x double] -> double，u32[8] -> i32；无法确定或不是可交换标量时返回空。
-static Type *getMemcpyScalarElementType(Value *Ptr) {
+struct CopyRange {
+  Type *Layout = nullptr;
+  uint64_t Bytes = 0;
+};
+
+static uint64_t fixedAllocationSize(Type *Ty, const DataLayout &DL) {
+  if (!Ty || !Ty->isSized())
+    return 0;
+  TypeSize Size = DL.getTypeAllocSize(Ty);
+  return Size.isScalable() ? 0 : Size.getFixedValue();
+}
+
+// Track the layout and remaining bytes of a typed subobject. Within an array,
+// an element pointer may start a slice. A struct field ends at its own extent.
+static CopyRange getMemcpyRange(Value *Ptr, const DataLayout &DL,
+                                unsigned Depth = 0) {
+  if (Depth > 12)
+    return {};
   Value *Base = Ptr;
   // Retain a typed GEP for the first member at offset zero.
   while (auto *Op = dyn_cast<Operator>(Base)) {
@@ -462,26 +492,64 @@ static Type *getMemcpyScalarElementType(Value *Ptr) {
       break;
     Base = Op->getOperand(0);
   }
-  Type *Ty = nullptr;
+  if (auto *GEP = dyn_cast<GEPOperator>(Base)) {
+    CopyRange Range = getMemcpyRange(GEP->getPointerOperand(), DL, Depth + 1);
+    if (Range.Layout != GEP->getSourceElementType())
+      return {};
 
+    for (auto It = gep_type_begin(GEP), End = gep_type_end(GEP); It != End; ++It) {
+      auto *Index = dyn_cast<ConstantInt>(It.getOperand());
+      if (!Index || Index->isNegative() || Index->getValue().getActiveBits() > 64)
+        return {};
+      uint64_t Position = Index->getZExtValue();
+      Type *IndexedType = It.getIndexedType();
+      if (IndexedType->isVectorTy())
+        return {};
+      uint64_t Stride = fixedAllocationSize(IndexedType, DL);
+      if (Stride == 0)
+        return {};
+      if (auto *Record = It.getStructTypeOrNull()) {
+        uint64_t Offset = DL.getStructLayout(Record)->getElementOffset(Position);
+        if (Offset > Range.Bytes || Stride > Range.Bytes - Offset)
+          return {};
+        Range.Bytes = Stride;
+      } else {
+        if (Position > Range.Bytes / Stride)
+          return {};
+        Range.Bytes -= Position * Stride;
+      }
+    }
+    return {GEP->getResultElementType(), Range.Bytes};
+  }
+
+  Type *Ty = nullptr;
+  uint64_t Instances = 1;
   if (auto *AI = dyn_cast<AllocaInst>(Base)) {
     Ty = AI->getAllocatedType();
+    auto *Count = dyn_cast<ConstantInt>(AI->getArraySize());
+    if (!Count || Count->getValue().getActiveBits() > 64)
+      return {};
+    Instances = Count->getZExtValue();
   } else if (auto *GV = dyn_cast<GlobalVariable>(Base)) {
     Ty = GV->getValueType();
-  } else if (auto *GEP = dyn_cast<GEPOperator>(Base)) {
-    Ty = GEP->getResultElementType();
   } else if (auto *Arg = dyn_cast<Argument>(Base)) {
     if (Arg->getType()->isPointerTy())
       Ty = Arg->getType()->getPointerElementType();
-  } else if (Ptr->getType()->isPointerTy()) {
-    Ty = Ptr->getType()->getPointerElementType();
   }
+  uint64_t Bytes = fixedAllocationSize(Ty, DL);
+  if (Bytes == 0 || Instances > std::numeric_limits<uint64_t>::max() / Bytes)
+    return {};
+  return {Ty, Bytes * Instances};
+}
 
-  // 只剥离数组维度；结构体/联合体/指针等复杂布局暂不猜测，避免误交换。
+static Type *getMemcpyScalarElementType(Type *Ty, const DataLayout &DL) {
   while (Ty && Ty->isArrayTy())
     Ty = Ty->getArrayElementType();
 
-  return Ty && getSwapIntType(Ty) ? Ty : nullptr;
+  if (!Ty || !getSwapIntType(Ty) ||
+      DL.getTypeAllocSize(Ty) != DL.getTypeStoreSize(Ty))
+    return nullptr;
+  return Ty;
 }
 
 // 对“源端序 != 目的端序”的定长 memcpy 做逐元素修正。
@@ -511,17 +579,24 @@ static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
   }
 
   uint64_t Len = LenC->getZExtValue();
-  Type *ElemTy = getMemcpyScalarElementType(Dst);
+  const DataLayout &DL = M->getDataLayout();
+  CopyRange DstRange = getMemcpyRange(Dst, DL);
+  CopyRange SrcRange = getMemcpyRange(Src, DL);
+  Type *ElemTy = getMemcpyScalarElementType(DstRange.Layout, DL);
   // A byte array can already contain wire data. Guessing its element width
   // from the destination would rewrite bytes that memcpy should preserve.
-  if (!ElemTy || getMemcpyScalarElementType(Src) != ElemTy) {
+  if (!ElemTy || getMemcpyScalarElementType(SrcRange.Layout, DL) != ElemTy) {
     diagnoseAccess(*CI, "VBE: cross-order memcpy with unresolved or unsupported elements left unchanged");
     return false;
   }
-  uint64_t ElemSize = M->getDataLayout().getTypeStoreSize(ElemTy).getFixedValue();
+  uint64_t ElemSize = DL.getTypeStoreSize(ElemTy).getFixedValue();
   uint64_t Count = Len / ElemSize;
   if (Len % ElemSize != 0 || Count > 65536) {
     diagnoseAccess(*CI, "VBE: cross-order memcpy length does not cover a supported number of whole elements");
+    return false;
+  }
+  if (Len > DstRange.Bytes || Len > SrcRange.Bytes) {
+    diagnoseAccess(*CI, "VBE: cross-order memcpy exceeds a homogeneous source or destination range");
     return false;
   }
 

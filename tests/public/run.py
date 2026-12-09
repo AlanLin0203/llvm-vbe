@@ -180,6 +180,49 @@ def check_copy_and_readonly(clang, work, opt_level, flags):
     }
 
 
+def check_default_storage(clang, work, opt_level, flags):
+    regions = work / "storage.regions"
+    outcomes = {}
+    for name, rules, expected in (
+        ("default", "default big\n", b"1234 5678 0000 9abc\n1234567800009abc\n1.25 -4.50\n3fa00000c0900000\n"),
+        ("selected", "default little\nglobal words\nglobal samples\n",
+         b"1234 5678 0000 9abc\n1234567800009abc\n1.25 -4.50\n3fa00000c0900000\n"),
+        ("excepted", "default big\nlittle words\nlittle samples\n",
+         b"1234 5678 0000 9abc\n341278560000bc9a\n1.25 -4.50\n0000a03f000090c0\n"),
+    ):
+        regions.write_text(rules, encoding="ascii")
+        result = run_example(*compile_example(
+            clang, work, ("aggregate_values.c",), "aggregate", opt_level, flags, regions, strict=True,
+        ))
+        outcomes[f"array-initializer-{name}"] = result == expected
+
+    message = "VBE: unsupported selected nonzero initializer @record"
+    args = (clang, work, ("unsupported_initializer.c",), "unsupported-initializer",
+            opt_level, flags, regions)
+    for name, rules in (("default", "default big\n"), ("selected", "default little\nglobal record\n")):
+        regions.write_text(rules, encoding="ascii")
+        _, warning = compile_example(*args)
+        _, strict = compile_example(*args, strict=True)
+        outcomes[f"unsupported-initializer-{name}-warning"] = (
+            warning.returncode == 0 and f"warning: {message}" in warning.stderr
+        )
+        outcomes[f"unsupported-initializer-{name}-strict"] = (
+            strict.returncode != 0 and f"error: {message}" in strict.stderr
+        )
+    regions.write_text("default big\nlittle record\n", encoding="ascii")
+    binary, excepted = compile_example(*args, strict=True)
+    outcomes["unsupported-initializer-excepted"] = (
+        excepted.returncode == 0 and run_example(binary, excepted) == b""
+    )
+
+    regions.write_text("default big\n", encoding="ascii")
+    result = run_example(*compile_example(
+        clang, work, ("slot_values.c",), "slot", opt_level, flags, regions, strict=True,
+    ))
+    outcomes["scalar-slot-order-independent-of-value"] = result == b"1234 1234\n1234 1234\n5678 5678\n"
+    return outcomes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plugin", type=Path, help="path to VBE.so built with LLVM 14")
@@ -229,6 +272,9 @@ def main():
             print(f"boundary/{key}: expected={expected} observed={observed}")
             failed |= observed != expected
         for detail, passed in check_copy_and_readonly(args.clang, work, args.opt_level, plugin_flags).items():
+            print(f"storage/{detail}: {'PASS' if passed else 'FAIL'}")
+            failed |= not passed
+        for detail, passed in check_default_storage(args.clang, work, args.opt_level, plugin_flags).items():
             print(f"storage/{detail}: {'PASS' if passed else 'FAIL'}")
             failed |= not passed
         for detail, passed in check_diagnostics(args.opt, work, plugin).items():

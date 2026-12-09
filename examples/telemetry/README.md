@@ -33,6 +33,31 @@ The manual build uses the same Clang, options and three translation units, with 
 
 Use `--opt-level=-O3 --compile-json /path/to/build-timing.json` to measure the compile-and-link cost with and without VBE. Both sides build the same three sources with Clang and the same optimization flags, including a serial compilation and link on one logical CPU. The runner checks both builds before timing and disables transformation reporting for measured VBE builds.
 
+## Checking a reply layout change
+
+Widen the accepted-count field in the reply from 16 to 32 bits and leave the application counter at 16 bits. In both builds the wire declaration changes in `wire.c`, the frame length changes in `telemetry.h`, and the expected reply layout changes in the Python oracle. The existing input fixture, CRC algorithm and VBE rules still apply.
+
+From the repository root, make the changes in a temporary copy. Set `plugin` to an absolute path for the local build or the bundled `VBE.so`.
+
+```sh
+plugin="$PWD/build/VBE.so"
+demo=$(mktemp -d)
+cp -R examples/telemetry/. "$demo"
+sed -i 's/uint16_t accepted;/uint32_t accepted;/' "$demo/wire.c"
+sed -i 's/REPLY_BYTES = 28/REPLY_BYTES = 30/' "$demo/telemetry.h"
+sed -i 's/>HHBBHHIfd/>HHBBIHIfd/' "$demo/run.py"
+VBE_STRICT=1 python3 "$demo/run.py" "$plugin" --opt-level=-O3
+```
+
+VBE matches all 110 expected 30-byte replies. The manual build still uses the 16-bit converter and fails at reply 2. Update the width of that converter and check both builds again.
+
+```sh
+sed -i 's/wire_u16(state.accepted)/wire_u32(state.accepted)/' "$demo/wire.c"
+VBE_STRICT=1 python3 "$demo/run.py" "$plugin"
+```
+
+At each level from `-O0` to `-O3`, both builds should match all 110 replies and reject the truncated request. The plain x86 control should still differ from the oracle.
+
 ## Wire format
 
 Both streams are binary and consecutive records need no separator. Multibyte fields use big endian. The request fields are magic `0x544d`, sequence, 32-bit sample increment, 32-bit floating-point sample, opcode, channel and CRC-16. The reply fields are magic `0x5452`, echoed sequence, status, channel, 16-bit accepted count, 16-bit rejected count, 32-bit accumulator, last 32-bit sample, 64-bit calibration and CRC-16. The CRC covers all preceding bytes in its record and uses polynomial `0x1021`, initial state `0xffff`, no reflection and no final XOR. Query does not alter the state. Sample and channel commands increment the accepted count only on success. The two 16-bit counters wrap modulo 65,536.

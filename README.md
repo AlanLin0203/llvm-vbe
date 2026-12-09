@@ -27,8 +27,8 @@ The telemetry example checks 110 replies against a Python oracle at each optimiz
 | Construct | Scope |
 | --- | --- |
 | Scalar loads and stores | Supports `i16`, `i32`, `i64`, `float` and `double`. Byte-sized accesses require no swap. |
-| Static initializers | Encodes eligible writable scalars in big-endian regions and eligible read-only scalars selected explicitly. Byte arrays can hold an existing byte representation. Aggregate and vector initializer encoding is unsupported. |
-| Fixed-length `llvm.memcpy` between orders | Requires the same supported scalar element type on both ends, possibly contained in homogeneous arrays. The length must be a whole number of elements, with at most 65,536 elements. |
+| Static initializers | Encodes eligible writable scalars and homogeneous arrays of supported scalars, and eligible read-only scalars selected explicitly. Byte arrays can hold an existing byte representation. Unsupported selected nonzero initializers are diagnosed. |
+| Fixed-length `llvm.memcpy` between orders | Requires equal scalar element types and a provably homogeneous range of whole elements on both ends, with at most 65,536 elements. |
 | Copies within one order | Leaves `llvm.memcpy` unchanged when source and destination are classified in the same order. No byte swaps are inserted. |
 | General raw copies or uninitialized representation bytes | Copy already-encoded bytes between regions classified in the same storage order. An ambiguous cross-order copy produces a diagnostic and fails a strict build. |
 | Bitfields, general union or aggregate layouts, vectors | Representation changes are outside the supported contract. A packed scalar field is a distinct case and can contribute byte-order evidence. |
