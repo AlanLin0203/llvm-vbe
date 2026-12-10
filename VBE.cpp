@@ -4,6 +4,13 @@
 // The module pass encodes supported scalar and scalar-array initializers. The
 // function pass converts loads, stores and selected fixed-length copies.
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringRef.h"
+#include "llvm/Analysis/MemorySSA.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Argument.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
@@ -18,9 +25,6 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
-#include "llvm/ADT/StringRef.h"
-#include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/PassPlugin.h"
 #include "llvm/Support/Alignment.h"
@@ -135,6 +139,18 @@ static bool isExplicitBig(const GlobalVariable &G, const RegionTable &T) {
          T.bigGlobals.count(G.getName().str());
 }
 
+static bool isLittleStruct(const StructType &ST, const RegionTable &T) {
+  if (!ST.hasName())
+    return false;
+  StringRef Name = ST.getName();
+  if (T.exactLittleTypes.count(Name.str()))
+    return true;
+  for (const std::string &Pattern : T.littleTypes)
+    if (Name.contains(Pattern))
+      return true;
+  return false;
+}
+
 static bool isByteStorage(Type *Ty) {
   while (auto *Array = dyn_cast<ArrayType>(Ty))
     Ty = Array->getElementType();
@@ -193,6 +209,33 @@ static Constant *encodeInitializer(Constant *Initializer) {
   return nullptr;
 }
 
+// Packed fields can select big-endian accesses even under a little-endian
+// default. Inspect the initializer type and fields in the defining module;
+// accesses to the global can occur in a separate translation unit.
+static bool hasNonzeroPackedValue(Constant *Init, const RegionTable &T,
+                                  bool Packed = false) {
+  if (Init->isNullValue() || isa<UndefValue>(Init) || isa<PoisonValue>(Init))
+    return false;
+
+  Type *Ty = Init->getType();
+  if (auto *ST = dyn_cast<StructType>(Ty)) {
+    if (isLittleStruct(*ST, T))
+      return false;
+    Packed |= ST->isPacked();
+  } else if (auto *Array = dyn_cast<ArrayType>(Ty)) {
+    Type *Element = Array->getElementType();
+    if (!Element->isAggregateType())
+      return Packed && getSwapIntType(Element);
+  } else {
+    return Packed && getSwapIntType(Ty);
+  }
+
+  for (Value *Element : Init->operands())
+    if (hasNonzeroPackedValue(cast<Constant>(Element), T, Packed))
+      return true;
+  return false;
+}
+
 static void diagnoseInitializer(GlobalVariable &G, StringRef Message) {
   auto Text = (Twine("VBE: ") + Message + " @" + G.getName()).str();
   if (envEnabled("VBE_STRICT"))
@@ -221,9 +264,15 @@ public:
     for (GlobalVariable &G : M.globals()) {
       const std::string Name = G.getName().str();
       const bool ExplicitBig = isExplicitBig(G, T);
-      if (T.littleGlobals.count(Name) || !(ExplicitBig || T.defaultBig) ||
-          (G.isConstant() && !ExplicitBig))
+      if (T.littleGlobals.count(Name) || (G.isConstant() && !ExplicitBig))
         continue;
+
+      if (!ExplicitBig && !T.defaultBig) {
+        if (G.hasInitializer() && !G.isExternallyInitialized() &&
+            hasNonzeroPackedValue(G.getInitializer(), T))
+          diagnoseInitializer(G, "unsupported nonzero packed initializer");
+        continue;
+      }
 
       Type *Ty = G.getValueType();
       if (G.isConstant() && !getSwapIntType(Ty) && !isByteStorage(Ty)) {
@@ -258,6 +307,7 @@ struct Prov {
   bool packed = false;
   bool logical = false;
   bool mixed = false;
+  bool unresolved = false;
 
   bool requiresSwap() const {
     return !(little || logical) && (big || packed || regions().defaultBig);
@@ -269,10 +319,80 @@ struct Prov {
     packed |= Other.packed;
     logical |= Other.logical;
     mixed |= Other.mixed;
+    unresolved |= Other.unresolved;
   }
 };
 
-static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
+using LocalPointerOrigins = DenseMap<const LoadInst *, SmallVector<Value *, 4>>;
+
+// Trace a pointer-valued load back to the writes that can reach its local
+// slot. An empty result represents a recognized slot without a proof.
+static SmallVector<Value *, 4> findPointerStores(LoadInst &Load,
+                                                const AllocaInst &Slot,
+                                                MemorySSA &SSA) {
+  const DataLayout &DL = Load.getModule()->getDataLayout();
+  int64_t LoadOffset;
+  if (Load.isVolatile() || Load.isAtomic() ||
+      GetPointerBaseWithConstantOffset(Load.getPointerOperand(), LoadOffset,
+                                      DL) != &Slot)
+    return {};
+
+  MemoryAccess *Use = SSA.getMemoryAccess(&Load);
+  if (!Use)
+    return {};
+  MemorySSAWalker &Walker = *SSA.getWalker();
+  const MemoryLocation Location = MemoryLocation::get(&Load);
+  SmallVector<MemoryAccess *, 8> Worklist{Use};
+  SmallPtrSet<MemoryAccess *, 16> Seen;
+  SmallVector<Value *, 4> Values;
+  while (!Worklist.empty()) {
+    MemoryAccess *Access =
+        Walker.getClobberingMemoryAccess(Worklist.pop_back_val(), Location);
+    if (!Seen.insert(Access).second)
+      continue;
+    if (Seen.size() > 32 || SSA.isLiveOnEntryDef(Access))
+      return {};
+    if (auto *Phi = dyn_cast<MemoryPhi>(Access)) {
+      for (unsigned I = 0; I < Phi->getNumIncomingValues(); ++I)
+        Worklist.push_back(Phi->getIncomingValue(I));
+      continue;
+    }
+
+    auto *Def = dyn_cast<MemoryDef>(Access);
+    auto *Store = Def ? dyn_cast<StoreInst>(Def->getMemoryInst()) : nullptr;
+    int64_t StoreOffset;
+    if (!Store || Store->isVolatile() || Store->isAtomic() ||
+        Store->getValueOperand()->getType() != Load.getType() ||
+        GetPointerBaseWithConstantOffset(Store->getPointerOperand(),
+                                        StoreOffset, DL) != &Slot ||
+        StoreOffset != LoadOffset)
+      return {};
+    Values.push_back(Store->getValueOperand());
+  }
+  return Values;
+}
+
+static LocalPointerOrigins collectLocalPointerOrigins(
+    Function &F, FunctionAnalysisManager &FAM) {
+  LocalPointerOrigins Origins;
+  for (BasicBlock &BB : F) {
+    for (Instruction &I : BB) {
+      auto *Load = dyn_cast<LoadInst>(&I);
+      if (!Load || !Load->getType()->isPointerTy())
+        continue;
+      auto *Slot = dyn_cast<AllocaInst>(
+          getUnderlyingObject(Load->getPointerOperand(), 12));
+      if (!Slot)
+        continue;
+      MemorySSA &SSA = FAM.getResult<MemorySSAAnalysis>(F).getMSSA();
+      Origins.try_emplace(Load, findPointerStores(*Load, *Slot, SSA));
+    }
+  }
+  return Origins;
+}
+
+static void classifyProv(Value *V, const LocalPointerOrigins &Origins,
+                         SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
                          bool FuncLittle, Prov &out, unsigned Depth = 0) {
   if (!V || Depth > 12)
     return;
@@ -289,10 +409,12 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
       if (Seen.contains(Path))
         continue;
       Prov Branch = Shared;
-      classifyProv(Path, Seen, FuncBig, FuncLittle, Branch, Depth + 1);
-      const bool Swap = Branch.requiresSwap();
-      BigPath |= Swap;
-      LittlePath |= !Swap;
+      classifyProv(Path, Origins, Seen, FuncBig, FuncLittle, Branch, Depth + 1);
+      if (!Branch.unresolved) {
+        const bool Swap = Branch.requiresSwap();
+        BigPath |= Swap;
+        LittlePath |= !Swap;
+      }
       out.merge(Branch);
     }
     // Merging logical scalar values does not mean their storage addresses
@@ -323,52 +445,29 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
       out.little = true;
     return;
   }
-  // -O0 下指针形参常被 spill 到 alloca：回追被存入的值。
-  if (auto *AI = dyn_cast<AllocaInst>(V)) {
-    // Values stored in a scalar slot do not determine its storage order.
-    if (!AI->getAllocatedType()->isPointerTy())
-      return;
-    SmallVector<Value *, 4> Stored;
-    for (User *U : AI->users()) {
-      auto *SI = dyn_cast<StoreInst>(U);
-      if (SI && SI->getPointerOperand() == AI)
-        Stored.push_back(SI->getValueOperand());
-    }
-    MergePaths(ArrayRef<Value *>(Stored));
-    return;
-  }
   if (auto *GEP = dyn_cast<GEPOperator>(V)) {
     // packed 结构体自动识别 + little-type 类型级例外。
     if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType())) {
-      if (ST->isPacked())
-        out.packed = true;
-      if (ST->hasName()) {
-        StringRef sn = ST->getName();
-        if (T.exactLittleTypes.count(sn.str()))
-          out.little = true;
-        for (const auto &pat : T.littleTypes) {
-          if (sn.contains(StringRef(pat))) {
-            out.little = true; // 宿主/配置结构体：字段访问一律不交换
-            break;
-          }
-        }
-      }
+      out.packed |= ST->isPacked();
+      out.little |= isLittleStruct(*ST, T);
     }
-    classifyProv(GEP->getPointerOperand(), Seen, FuncBig, FuncLittle, out,
-                 Depth + 1);
+    classifyProv(GEP->getPointerOperand(), Origins, Seen, FuncBig, FuncLittle,
+                 out, Depth + 1);
     return;
   }
   if (auto *BC = dyn_cast<BitCastOperator>(V)) {
-    classifyProv(BC->getOperand(0), Seen, FuncBig, FuncLittle, out, Depth + 1);
+    classifyProv(BC->getOperand(0), Origins, Seen, FuncBig, FuncLittle, out,
+                 Depth + 1);
     return;
   }
   if (auto *ASC = dyn_cast<AddrSpaceCastOperator>(V)) {
-    classifyProv(ASC->getOperand(0), Seen, FuncBig, FuncLittle, out, Depth + 1);
+    classifyProv(ASC->getOperand(0), Origins, Seen, FuncBig, FuncLittle, out,
+                 Depth + 1);
     return;
   }
   if (auto *PTI = dyn_cast<PtrToIntOperator>(V)) {
-    classifyProv(PTI->getPointerOperand(), Seen, FuncBig, FuncLittle, out,
-                 Depth + 1);
+    classifyProv(PTI->getPointerOperand(), Origins, Seen, FuncBig, FuncLittle,
+                 out, Depth + 1);
     return;
   }
   if (auto *Sel = dyn_cast<SelectInst>(V)) {
@@ -384,13 +483,21 @@ static void classifyProv(Value *V, SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
     unsigned Op = CE->getOpcode();
     if (Op == Instruction::BitCast || Op == Instruction::GetElementPtr ||
         Op == Instruction::AddrSpaceCast || Op == Instruction::PtrToInt)
-      classifyProv(CE->getOperand(0), Seen, FuncBig, FuncLittle, out,
+      classifyProv(CE->getOperand(0), Origins, Seen, FuncBig, FuncLittle, out,
                    Depth + 1);
     return;
   }
   if (auto *LI = dyn_cast<LoadInst>(V)) {
-    classifyProv(LI->getPointerOperand(), Seen, FuncBig, FuncLittle, out,
-                 Depth + 1);
+    auto Local = Origins.find(LI);
+    if (Local != Origins.end()) {
+      if (Local->second.empty())
+        out.unresolved = true;
+      else
+        MergePaths(Local->second);
+      return;
+    }
+    classifyProv(LI->getPointerOperand(), Origins, Seen, FuncBig, FuncLittle,
+                 out, Depth + 1);
     return;
   }
 }
@@ -409,6 +516,7 @@ static void diagnoseAccess(Instruction &Access, const Twine &Message) {
 }
 
 static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
+                                 const LocalPointerOrigins &Origins,
                                  bool FuncBig, bool FuncLittle) {
   // func-little 是“宿主交互函数”（pthread/sched/socket 等）：
   // 整个函数按主机序处理，函数内的局部变量（如 struct sched_param）也不交换。
@@ -416,7 +524,7 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
     return {false, "function-little"};
   Prov p;
   SmallPtrSet<Value *, 16> Seen;
-  classifyProv(Ptr, Seen, FuncBig, FuncLittle, p);
+  classifyProv(Ptr, Origins, Seen, FuncBig, FuncLittle, p);
   if (p.mixed) {
     diagnoseAccess(Access, "VBE: ambiguous byte order at a mixed-endian pointer access");
     return {false, "mixed-host-fallback", true};
@@ -435,11 +543,12 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
 
 static AccessOrder classifyScalarAccess(Instruction &Access, Value *Ptr,
                                         Type *Ty, bool IsVolatileOrAtomic,
+                                        const LocalPointerOrigins &Origins,
                                         bool FuncBig, bool FuncLittle) {
   if (Ty->isPointerTy() || (Ty->isIntegerTy() && Ty->getIntegerBitWidth() <= 8))
     return {false, {}};
 
-  AccessOrder Order = classifyAccess(Access, Ptr, FuncBig, FuncLittle);
+  AccessOrder Order = classifyAccess(Access, Ptr, Origins, FuncBig, FuncLittle);
   if (!Order.Swap)
     return Order;
   if (IsVolatileOrAtomic) {
@@ -453,14 +562,18 @@ static AccessOrder classifyScalarAccess(Instruction &Access, Value *Ptr,
   return Order;
 }
 
-static void checkUnconvertedTransfer(CallInst &Call, bool FuncBig,
+static void checkUnconvertedTransfer(CallInst &Call,
+                                     const LocalPointerOrigins &Origins,
+                                     bool FuncBig,
                                      bool FuncLittle, bool IsVolatile) {
   if (const auto *Length = dyn_cast<ConstantInt>(Call.getArgOperand(2)))
     if (Length->isZero())
       return;
 
-  AccessOrder Dst = classifyAccess(Call, Call.getArgOperand(0), FuncBig, FuncLittle);
-  AccessOrder Src = classifyAccess(Call, Call.getArgOperand(1), FuncBig, FuncLittle);
+  AccessOrder Dst = classifyAccess(Call, Call.getArgOperand(0), Origins,
+                                   FuncBig, FuncLittle);
+  AccessOrder Src = classifyAccess(Call, Call.getArgOperand(1), Origins,
+                                   FuncBig, FuncLittle);
   if (!Dst.Ambiguous && !Src.Ambiguous &&
       (Dst.Swap != Src.Swap || (IsVolatile && Dst.Swap)))
     diagnoseAccess(Call, "VBE: unsupported memory transfer left unchanged");
@@ -555,10 +668,12 @@ static Type *getMemcpyScalarElementType(Type *Ty, const DataLayout &DL) {
 // 对“源端序 != 目的端序”的定长 memcpy 做逐元素修正。
 // 典型场景：常量 double ref[19] 初始化到本地数组（常量是逻辑值/小端），
 // 再拷贝到大端遥测缓冲区。两边都是大端的 memcpy 不做任何处理。
-static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
+static bool fixupMemcpyEndianness(CallInst *CI, Module *M,
+                                  const LocalPointerOrigins &Origins,
+                                  bool FuncBig,
                                   bool FuncLittle) {
   if (cast<MemCpyInst>(CI)->isVolatile()) {
-    checkUnconvertedTransfer(*CI, FuncBig, FuncLittle, true);
+    checkUnconvertedTransfer(*CI, Origins, FuncBig, FuncLittle, true);
     return false;
   }
 
@@ -568,8 +683,8 @@ static bool fixupMemcpyEndianness(CallInst *CI, Module *M, bool FuncBig,
 
   Value *Dst = CI->getArgOperand(0);
   Value *Src = CI->getArgOperand(1);
-  AccessOrder DstOrder = classifyAccess(*CI, Dst, FuncBig, FuncLittle);
-  AccessOrder SrcOrder = classifyAccess(*CI, Src, FuncBig, FuncLittle);
+  AccessOrder DstOrder = classifyAccess(*CI, Dst, Origins, FuncBig, FuncLittle);
+  AccessOrder SrcOrder = classifyAccess(*CI, Src, Origins, FuncBig, FuncLittle);
   if (DstOrder.Ambiguous || SrcOrder.Ambiguous ||
       DstOrder.Swap == SrcOrder.Swap)
     return false;
@@ -644,6 +759,8 @@ public:
       return PreservedAnalyses::all();
     bool FuncBig = T.bigFuncs.count(F.getName().str()) > 0;
     constexpr bool FuncLittle = false;
+    // Capture the reaching pointer stores while the original IR is intact.
+    const LocalPointerOrigins Origins = collectLocalPointerOrigins(F, FAM);
     std::vector<CallInst *> Memcpys;
 
     for (BasicBlock &BB : F) {
@@ -654,7 +771,7 @@ public:
           AccessOrder Order =
               classifyScalarAccess(I, LI->getPointerOperand(), Ty,
                                    LI->isVolatile() || LI->isAtomic(),
-                                   FuncBig, FuncLittle);
+                                   Origins, FuncBig, FuncLittle);
           if (Order.Swap) {
             std::vector<User *> OldUsers;
             for (User *U : LI->users())
@@ -685,7 +802,7 @@ public:
           AccessOrder Order =
               classifyScalarAccess(I, SI->getPointerOperand(), Ty,
                                    SI->isVolatile() || SI->isAtomic(),
-                                   FuncBig, FuncLittle);
+                                   Origins, FuncBig, FuncLittle);
           if (Order.Swap) {
             IRBuilder<> B(&I); // 插在 store 之前
             Function *Bswap = getBswapFn(M, IntTy);
@@ -704,21 +821,21 @@ public:
         } else if (auto *Atomic = dyn_cast<AtomicRMWInst>(&I)) {
           classifyScalarAccess(I, Atomic->getPointerOperand(),
                                Atomic->getValOperand()->getType(), true,
-                               FuncBig, FuncLittle);
+                               Origins, FuncBig, FuncLittle);
         } else if (auto *Atomic = dyn_cast<AtomicCmpXchgInst>(&I)) {
           classifyScalarAccess(I, Atomic->getPointerOperand(),
                                Atomic->getCompareOperand()->getType(), true,
-                               FuncBig, FuncLittle);
+                               Origins, FuncBig, FuncLittle);
         } else if (auto *CI = dyn_cast<CallInst>(&I)) {
           Function *Callee = CI->getCalledFunction();
           if (Callee && Callee->getIntrinsicID() == Intrinsic::memcpy)
             Memcpys.push_back(CI);
           else if (auto *Transfer = dyn_cast<AnyMemTransferInst>(CI))
-            checkUnconvertedTransfer(*CI, FuncBig, FuncLittle,
+            checkUnconvertedTransfer(*CI, Origins, FuncBig, FuncLittle,
                                      Transfer->isVolatile());
           else if (Callee && CI->arg_size() == 3 &&
                    (Callee->getName() == "memcpy" || Callee->getName() == "memmove"))
-            checkUnconvertedTransfer(*CI, FuncBig, FuncLittle, false);
+            checkUnconvertedTransfer(*CI, Origins, FuncBig, FuncLittle, false);
         }
       }
     }
@@ -726,7 +843,7 @@ public:
     // 单独在标量 load/store 扫描之后处理 memcpy，避免把新插入的
     // load/store 再当作普通访问交换一次。
     for (CallInst *CI : Memcpys) {
-      if (fixupMemcpyEndianness(CI, M, FuncBig, FuncLittle))
+      if (fixupMemcpyEndianness(CI, M, Origins, FuncBig, FuncLittle))
         Changed = true;
     }
 

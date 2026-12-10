@@ -78,7 +78,7 @@ Expected output is `Checked 3 exact rules in 3 module(s): 0 unmatched, 0 ambiguo
 
 ## Diagnosing mixed pointer origins
 
-VBE diagnoses a mixed-order access when traced alternatives at a `select`, `phi` or pointer spill resolve to different orders. An unmarked alternative uses the configured fallback. With `-g`, the diagnostic can point to the C source location:
+VBE diagnoses a mixed-order access when traced alternatives at a `select`, `phi` or pointer spill resolve to different orders. For a local spill, the analysis follows pointer stores reaching the load, including separate writes to constant-offset fields of a local aggregate. An unmarked alternative uses the configured fallback. If a clobber obscures a local pointer slot, the trace cannot assign a pointee order from the slot. With `-g`, the diagnostic can point to the C source location:
 
 ```text
 tests/public/boundaries.c:16:12: warning: VBE: ambiguous byte order at a mixed-endian pointer access
@@ -106,6 +106,7 @@ This table describes handling at the LLVM IR stage. A warning reports an observe
 | Cross-order `llvm.memcpy` with unsupported length or element type, or with an unproven range | Warns and leaves the copy unchanged. | Build error. Use explicit serialization or a provably homogeneous scalar range. |
 | Recognized cross-order transfer other than supported `llvm.memcpy`, or recognized selected volatile transfer | Warns and leaves the operation unchanged. This includes recognized `memmove`, inline or unordered atomic copy intrinsics, and direct library `memcpy`/`memmove` calls. | Build error. Use an explicit format conversion at the interface. |
 | Unsupported nonzero initializer on a selected writable global, including selection by `default big` | Warns and leaves its initializer unchanged. | Build error. Use supported scalars or arrays, or initialize supported fields explicitly. |
+| Unsupported nonzero initializer on a writable packed field selected under `default little` | Warns and leaves its initializer unchanged. The check uses the defining module. | Build error. Initialize the fields with converted stores, or use a matching host-order exception if the field should stay in host order. |
 | Unsupported explicitly selected read-only global, apart from scalar or byte storage | Warns and leaves its representation unchanged. | Build error. Use supported scalars or represent already encoded data as bytes. |
 | Byte-sized and pointer-valued accesses, same-order ordinary `memcpy`, `memset` | Leaves these operations unchanged without a diagnostic for the construct itself. | Same. Review format boundaries where these operations participate. |
 | Bitfields, overlapping unions, padding, uninitialized representation bytes, memory-mapped I/O, inline assembly, LTO | Source-level requirements of these constructs generally cannot be diagnosed from the pass's local trace. An IR load, store or copy can still be processed according to its opcode, type and address evidence. | Strict mode has the same detection boundary. Keep these uses separate or check them manually. |

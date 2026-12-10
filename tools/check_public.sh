@@ -16,9 +16,9 @@ VBE_REGIONS=/dev/null opt-14 -load-pass-plugin "$plugin" -passes=vbe \
     | FileCheck-14 tests/public/memcpy_alignment.ll
 VBE_STRICT=1 python3 examples/telemetry/run.py "$plugin"
 
-# Inventory all public telemetry translation units before applying VBE.
 ir_dir="$(mktemp -d)"
 trap 'rm -r -- "$ir_dir"' EXIT
+
 range_fixture=tests/public/memcpy_range.ll
 VBE_REGIONS=/dev/null VBE_STRICT=0 opt-14 -load-pass-plugin "$plugin" \
     -passes=vbe -verify-each -S "$range_fixture" \
@@ -32,12 +32,35 @@ if VBE_REGIONS=/dev/null VBE_STRICT=1 opt-14 -load-pass-plugin "$plugin" \
 fi
 FileCheck-14 --check-prefix=ERR "$range_fixture" <"$ir_dir/range.err"
 
+packed_fixture=tests/public/packed_initializer.ll
+printf '%s\n' 'default little' >"$ir_dir/packed.regions"
+VBE_REGIONS="$ir_dir/packed.regions" VBE_STRICT=0 opt-14 -load-pass-plugin "$plugin" \
+    -passes=vbe -verify-each -S "$packed_fixture" \
+    >"$ir_dir/packed.ll" 2>"$ir_dir/packed.warn"
+FileCheck-14 --check-prefix=IR "$packed_fixture" <"$ir_dir/packed.ll"
+FileCheck-14 --check-prefix=WARN --implicit-check-not='warning:' "$packed_fixture" <"$ir_dir/packed.warn"
+if VBE_REGIONS="$ir_dir/packed.regions" VBE_STRICT=1 opt-14 -load-pass-plugin "$plugin" \
+    -passes=vbe -disable-output "$packed_fixture" 2>"$ir_dir/packed.err"; then
+    printf '%s\n' 'Strict mode accepted an unsupported nonzero packed initializer' >&2
+    exit 1
+fi
+FileCheck-14 --check-prefix=ERR "$packed_fixture" <"$ir_dir/packed.err"
+for exception in 'little packed_nonzero' 'little-type-exact struct.Packed'; do
+    printf '%s\n' 'default little' "$exception" >"$ir_dir/packed.regions"
+    VBE_REGIONS="$ir_dir/packed.regions" VBE_STRICT=1 opt-14 -load-pass-plugin "$plugin" \
+        -passes=vbe -verify-each -S "$packed_fixture" \
+        | FileCheck-14 --check-prefix=LITTLE "$packed_fixture"
+done
+
+# Inventory all public telemetry translation units before applying VBE.
+telemetry_modules=()
 for source in main wire engine; do
-    clang-14 -O0 -S -emit-llvm "examples/telemetry/$source.c" \
-        -o "$ir_dir/$source.ll"
+    module="$ir_dir/$source.ll"
+    clang-14 -O0 -S -emit-llvm "examples/telemetry/$source.c" -o "$module"
+    telemetry_modules+=("$module")
 done
 python3 tools/check_region_symbols.py --strict \
-    examples/telemetry/telemetry.regions "$ir_dir/"*.ll
+    examples/telemetry/telemetry.regions "${telemetry_modules[@]}"
 
 cat >"$ir_dir/declarations.ll" <<'EOF'
 @external_data = external global i32

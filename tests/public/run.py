@@ -220,6 +220,12 @@ def check_default_storage(clang, work, opt_level, flags):
         clang, work, ("slot_values.c",), "slot", opt_level, flags, regions, strict=True,
     ))
     outcomes["scalar-slot-order-independent-of-value"] = result == b"1234 1234\n1234 1234\n5678 5678\n"
+
+    regions.write_text("default little\nglobal wire_word\n", encoding="ascii")
+    result = run_example(*compile_example(
+        clang, work, ("pointer_slots.c",), "pointer-slots", opt_level, flags, regions, strict=True,
+    ))
+    outcomes["reaching-pointer-stores"] = result == b"1234 5678\n1234 5678\n9abc 9abc\n"
     return outcomes
 
 
