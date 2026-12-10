@@ -15,6 +15,7 @@ VBE_REGIONS=/dev/null opt-14 -load-pass-plugin "$plugin" -passes=vbe \
     -verify-each -S tests/public/memcpy_alignment.ll \
     | FileCheck-14 tests/public/memcpy_alignment.ll
 VBE_STRICT=1 python3 examples/telemetry/run.py "$plugin"
+python3 examples/ccsds/run.py "$plugin"
 
 ir_dir="$(mktemp -d)"
 trap 'rm -r -- "$ir_dir"' EXIT

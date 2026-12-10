@@ -1,15 +1,16 @@
 # Reproduce the public experiments
 
-The public inputs are synthetic. The telemetry and packed-record runners generate their fixtures and calculate their expected outputs independently of the plugin. A reproduction package, when distributed with the paper, contains a source snapshot, the evaluated native plugin, benchmark JSON records and a SHA-256 manifest. The table identifies the parts of the paper that can be checked with these materials.
+The public inputs are synthetic. The telemetry, CCSDS primary-header and packed-record runners generate their fixtures and expected outputs independently of the plugin. A reproduction package, when distributed with the paper, contains a source snapshot, the evaluated native plugin, benchmark JSON records and a SHA-256 manifest.
 
 | Paper item | Public evidence and reproduction scope |
 | --- | --- |
 | Fig. 1, software architecture | The diagram describes the pipeline. The source and CLI example show how its stages are used. |
 | Table 1, related tools | The cited papers and compiler manual support the qualitative descriptions. |
 | Tables 2–3, rule grammar and diagnostics | The rule and usage manuals document the implemented cases. Run the public checks to verify the exercised parser, diagnostic and transformation behavior. |
-| Table 4, QEMU and native VBE | The telemetry runner can repeat the comparison with a big-endian AArch64 musl GCC toolchain and QEMU user mode. The package records the paired observations and tool versions. |
-| Table 5, equivalent native execution and build timings | The execution rows use `telemetry-manual-O3.json` (`--manual-json`) and the build row uses `telemetry-build-O3.json` (`--compile-json`). GNU time supplies peak RSS. The unconverted x86 timing in `telemetry-native-O3.json` measures the negative control and is not used for this table. |
-| Satellite replay (Table 6) | The article supplies aggregate results. Case sources, rule file, replay scripts, inputs, captures and case-specific oracle are restricted. The public fixtures and the standalone oracle are independent of this case. |
+| CCSDS primary-header example | The [example guide](../examples/ccsds/README.md) gives commands for the independent oracle, big-endian reference and native sanitizer checks. |
+| QEMU and native VBE wall time | The telemetry runner repeats the comparison with big-endian AArch64 musl GCC and QEMU user mode. The package records the paired observations and tool versions. |
+| Table 4, equivalent native execution and build timings | Execution rows use `telemetry-manual-O3.json` (`--manual-json`) and the build row uses `telemetry-build-O3.json` (`--compile-json`). GNU time supplies peak RSS. The negative control is recorded separately in `telemetry-native-O3.json`. |
+| Satellite replay (Table 5) | The article supplies aggregate results. Case sources, rule file, replay scripts, inputs, captures and case-specific oracle are restricted. |
 
 ## Quick start
 

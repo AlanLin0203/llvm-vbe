@@ -41,15 +41,15 @@ using namespace llvm;
 
 namespace {
 
-// 兼容旧用例：名字以 __vbe_ 开头的全局仍视为显式大端。
+// A global named with the __vbe_ prefix is explicitly big-endian.
 static const char *kRegionPrefix = "__vbe_";
 
-// ---- 体外声明表 vbe.regions ----
+// External region rules read from vbe.regions.
 struct RegionTable {
   bool defaultBig = false; // default big/little
-  std::set<std::string> bigGlobals, bigFuncs;       // 显式大端
-  std::set<std::string> littleGlobals, littleFuncs; // 例外：小端
-  std::set<std::string> littleTypes;                // 例外：小端结构体类型（子串匹配）
+  std::set<std::string> bigGlobals, bigFuncs;
+  std::set<std::string> littleGlobals, littleFuncs;
+  std::set<std::string> littleTypes; // Host-order structure name substrings.
   std::set<std::string> exactLittleTypes;
   std::vector<std::string> diagnostics;
 };
@@ -123,7 +123,7 @@ static const RegionTable &regions() {
   return T;
 }
 
-// 返回给定访问类型应交换的整数类型；字节宽 / 指针 / 不支持的类型返回 nullptr。
+// Return the integer type used for swapping, or null for unsupported types.
 static Type *getSwapIntType(Type *Ty) {
   if (Ty->isIntegerTy(16) || Ty->isIntegerTy(32) || Ty->isIntegerTy(64))
     return Ty;
@@ -300,7 +300,7 @@ public:
   }
 };
 
-// 指针来源分类结果：显式大端 / 例外小端 / packed / 常量(逻辑值)。
+// Byte-order information collected while tracing a pointer.
 struct Prov {
   bool big = false;
   bool little = false;
@@ -396,7 +396,7 @@ static void classifyProv(Value *V, const LocalPointerOrigins &Origins,
                          bool FuncLittle, Prov &out, unsigned Depth = 0) {
   if (!V || Depth > 12)
     return;
-  if (!Seen.insert(V).second) // 已访问过 -> 切断环
+  if (!Seen.insert(V).second) // Stop when a trace revisits a value.
     return;
   auto Leave = make_scope_exit([&] { Seen.erase(V); });
 
@@ -446,7 +446,7 @@ static void classifyProv(Value *V, const LocalPointerOrigins &Origins,
     return;
   }
   if (auto *GEP = dyn_cast<GEPOperator>(V)) {
-    // packed 结构体自动识别 + little-type 类型级例外。
+    // Packed layouts supply big-endian evidence, subject to host-order rules.
     if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType())) {
       out.packed |= ST->isPacked();
       out.little |= isLittleStruct(*ST, T);
@@ -518,8 +518,8 @@ static void diagnoseAccess(Instruction &Access, const Twine &Message) {
 static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
                                  const LocalPointerOrigins &Origins,
                                  bool FuncBig, bool FuncLittle) {
-  // func-little 是“宿主交互函数”（pthread/sched/socket 等）：
-  // 整个函数按主机序处理，函数内的局部变量（如 struct sched_param）也不交换。
+  // A func-little rule retains host order throughout the function.
+  // This also covers local objects passed to host APIs.
   if (FuncLittle)
     return {false, "function-little"};
   Prov p;
@@ -665,9 +665,9 @@ static Type *getMemcpyScalarElementType(Type *Ty, const DataLayout &DL) {
   return Ty;
 }
 
-// 对“源端序 != 目的端序”的定长 memcpy 做逐元素修正。
-// 典型场景：常量 double ref[19] 初始化到本地数组（常量是逻辑值/小端），
-// 再拷贝到大端遥测缓冲区。两边都是大端的 memcpy 不做任何处理。
+// Convert complete scalar elements after a fixed-length cross-order copy.
+// For example, native doubles can be copied into a big-endian telemetry array.
+// A copy between regions of the same order preserves the raw bytes.
 static bool fixupMemcpyEndianness(CallInst *CI, Module *M,
                                   const LocalPointerOrigins &Origins,
                                   bool FuncBig,
@@ -777,10 +777,10 @@ public:
             for (User *U : LI->users())
               OldUsers.push_back(U);
 
-            auto *Next = I.getNextNode(); // 非终结指令必有后继
+            auto *Next = I.getNextNode(); // A load has a following instruction.
             if (!Next)
               continue;
-            IRBuilder<> B(Next); // 插在 load 之后
+            IRBuilder<> B(Next); // Insert after the load.
             Function *Bswap = getBswapFn(M, IntTy);
             Value *Swapped = nullptr;
             if (Ty == IntTy) {
@@ -804,7 +804,7 @@ public:
                                    SI->isVolatile() || SI->isAtomic(),
                                    Origins, FuncBig, FuncLittle);
           if (Order.Swap) {
-            IRBuilder<> B(&I); // 插在 store 之前
+            IRBuilder<> B(&I); // Insert before the store.
             Function *Bswap = getBswapFn(M, IntTy);
             Value *ToStore = nullptr;
             if (Ty == IntTy) {
@@ -840,8 +840,8 @@ public:
       }
     }
 
-    // 单独在标量 load/store 扫描之后处理 memcpy，避免把新插入的
-    // load/store 再当作普通访问交换一次。
+    // Process copies after scanning scalar accesses so that the new
+    // loads and stores are not swapped twice.
     for (CallInst *CI : Memcpys) {
       if (fixupMemcpyEndianness(CI, M, Origins, FuncBig, FuncLittle))
         Changed = true;
@@ -858,9 +858,9 @@ static void addVBEPipeline(ModulePassManager &MPM) {
 
 } // end anonymous namespace
 
-// 新 PassManager 插件注册：
+// Register the plugin with the new pass manager:
 //   - opt   -load-pass-plugin VBE.so -passes=vbe   （parsing callback）
-//   - clang -fpass-plugin=VBE.so                   （pipeline 扩展点回调）
+//   - clang -fpass-plugin=VBE.so                   (pipeline extension)
 extern "C" LLVM_ATTRIBUTE_WEAK ::llvm::PassPluginLibraryInfo
 llvmGetPassPluginInfo() {
   return {LLVM_PLUGIN_API_VERSION, "VBE", LLVM_VERSION_STRING,
@@ -874,8 +874,8 @@ llvmGetPassPluginInfo() {
                   }
                   return false;
                 });
-            // clang -fpass-plugin 不用 -passes= 名字，必须通过扩展点把 pass
-            // 挂进默认优化流水线，否则插件被加载但从不执行。
+            // clang -fpass-plugin uses an extension point to insert the pass
+            // into the default optimization pipeline.
             PB.registerPipelineStartEPCallback(
                 [](ModulePassManager &MPM, OptimizationLevel Level) {
                   addVBEPipeline(MPM);

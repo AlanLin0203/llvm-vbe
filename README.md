@@ -8,6 +8,7 @@ Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endia
 - [Usage and CLI](docs/usage.md) for Clang, `opt`, diagnostics and transformation reports
 - [Region file reference](docs/regions.md) for grammar, precedence and conflict handling
 - [Telemetry example](examples/telemetry/README.md) for the public byte-level replay, optional big-endian reference, coverage and performance runs
+- [CCSDS primary-header example](examples/ccsds/README.md) for public protocol fixtures and native instrumentation
 - [Reproduction guide](docs/reproduction.md) for the expected test output, benchmark commands and public evidence map
 
 ## Quick start
