@@ -18,3 +18,4 @@ set(LLVM_OPTIONAL_SOURCES demo_vbe_semantics.c region_file.c)
 
 # 编译为可加载的 opt 插件（Linux/macOS 下是 libVBE.so，Windows 下是 VBE.dll）。
 add_llvm_pass_plugin(VBE VBE.cpp)
+target_include_directories(VBE SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})

@@ -14,7 +14,13 @@ The public inputs are synthetic. The telemetry, CCSDS primary-header and packed-
 
 ## Quick start
 
-Use x86-64 Linux and the LLVM 14 prerequisites in the [build guide](build.md). From the repository root or the extracted package, run:
+Use x86-64 Linux and the LLVM 14 prerequisites in the [build guide](build.md). The [v1.0.0 source snapshot](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.0) matches the paper's reproduction package. For that snapshot and the extracted package, supply the LLVM header directory explicitly on systems without a global `llvm/` include directory:
+
+```sh
+export CPLUS_INCLUDE_PATH="$(llvm-config-14 --includedir)${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
+```
+
+The current CMake target obtains this directory from LLVM directly. For either version, run the following from the project root:
 
 ```sh
 bash tools/check_public.sh
