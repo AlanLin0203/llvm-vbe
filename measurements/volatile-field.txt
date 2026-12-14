@@ -1,0 +1,21 @@
+level variant ordinary_store_errors volatile_store_errors volatile_load_errors
+-O0 plain 65280 65280 65280
+-O0 warn 0 65280 65280
+-O0 strict rejected for selected volatile access
+-O0 explicit 0 0 0
+-O0 qemu-be 0 0 0
+-O1 plain 65280 65280 65280
+-O1 warn 0 65280 65280
+-O1 strict rejected for selected volatile access
+-O1 explicit 0 0 0
+-O1 qemu-be 0 0 0
+-O2 plain 65280 65280 65280
+-O2 warn 0 65280 65280
+-O2 strict rejected for selected volatile access
+-O2 explicit 0 0 0
+-O2 qemu-be 0 0 0
+-O3 plain 65280 65280 65280
+-O3 warn 0 65280 65280
+-O3 strict rejected for selected volatile access
+-O3 explicit 0 0 0
+-O3 qemu-be 0 0 0

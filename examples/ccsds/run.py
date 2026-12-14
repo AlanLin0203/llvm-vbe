@@ -80,7 +80,7 @@ def main():
             check([executable], fixtures)
             suffix = " with ASan/UBSan" if args.sanitize else ""
             print(f"{level}: VBE{suffix} accepted {accepted}/{accepted} expected packets "
-                  f"and rejected {rejected}/{rejected} invalid packets")
+                  f"and rejected {rejected}/{rejected} malformed or unsupported inputs")
             if args.cross_cc:
                 compile_packet(args.cross_cc, [level, "-static"], executable, env)
                 check([args.qemu, executable], fixtures)

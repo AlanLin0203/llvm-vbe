@@ -1,0 +1,171 @@
+{
+  "optimization": "-O3",
+  "compiler": "Ubuntu clang version 14.0.0-1ubuntu1.1",
+  "kernel": "6.18.33.2-microsoft-standard-WSL2",
+  "cpu_affinity": 10,
+  "warmup_per_variant": 1,
+  "alternating_pair_order": [
+    "plain-first",
+    "vbe-first"
+  ],
+  "plugin_sha256": "3b882f3dc6d87fe809bd17696c5a00013bf0924ba1f80bb49ddda90e772963ff",
+  "vbe_strict": "1",
+  "vbe_report": "0",
+  "translation_units": 3,
+  "pairs": [
+    {
+      "plain": {
+        "wall_seconds": 0.15750709099998517,
+        "cpu_seconds": 0.08373499999999878
+      },
+      "vbe": {
+        "wall_seconds": 0.15570375400000103,
+        "cpu_seconds": 0.08506499999999995
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.15547379800000272,
+        "cpu_seconds": 0.08708200000000033
+      },
+      "plain": {
+        "wall_seconds": 0.1539434510000035,
+        "cpu_seconds": 0.08366700000000016
+      }
+    },
+    {
+      "plain": {
+        "wall_seconds": 0.15549784000000955,
+        "cpu_seconds": 0.08375800000000089
+      },
+      "vbe": {
+        "wall_seconds": 0.15777154699998164,
+        "cpu_seconds": 0.08552899999999863
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.15647618399998464,
+        "cpu_seconds": 0.08588000000000129
+      },
+      "plain": {
+        "wall_seconds": 0.15391423099998747,
+        "cpu_seconds": 0.08507900000000013
+      }
+    },
+    {
+      "plain": {
+        "wall_seconds": 0.15330375499999604,
+        "cpu_seconds": 0.08335599999999888
+      },
+      "vbe": {
+        "wall_seconds": 0.1578939769999863,
+        "cpu_seconds": 0.08710700000000071
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.1530324789999895,
+        "cpu_seconds": 0.08476199999999978
+      },
+      "plain": {
+        "wall_seconds": 0.1567969329999812,
+        "cpu_seconds": 0.0865059999999993
+      }
+    },
+    {
+      "plain": {
+        "wall_seconds": 0.15583444200001395,
+        "cpu_seconds": 0.08569400000000083
+      },
+      "vbe": {
+        "wall_seconds": 0.15551888800001734,
+        "cpu_seconds": 0.0856959999999991
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.15586647399999265,
+        "cpu_seconds": 0.08551100000000122
+      },
+      "plain": {
+        "wall_seconds": 0.15727400800000169,
+        "cpu_seconds": 0.08548299999999864
+      }
+    },
+    {
+      "plain": {
+        "wall_seconds": 0.15384186200000727,
+        "cpu_seconds": 0.08432700000000093
+      },
+      "vbe": {
+        "wall_seconds": 0.15833227599998168,
+        "cpu_seconds": 0.08665999999999885
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.15475270799998952,
+        "cpu_seconds": 0.08677100000000171
+      },
+      "plain": {
+        "wall_seconds": 0.15359672999997542,
+        "cpu_seconds": 0.0843499999999997
+      }
+    },
+    {
+      "plain": {
+        "wall_seconds": 0.15399374900002272,
+        "cpu_seconds": 0.08515300000000026
+      },
+      "vbe": {
+        "wall_seconds": 0.15814628200001835,
+        "cpu_seconds": 0.08856699999999984
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.1581078530000184,
+        "cpu_seconds": 0.08828499999999906
+      },
+      "plain": {
+        "wall_seconds": 0.1527644749999979,
+        "cpu_seconds": 0.08430499999999963
+      }
+    }
+  ],
+  "wall_seconds": {
+    "plain": {
+      "median": 0.1539686000000131,
+      "q1": 0.1537805789999993,
+      "q3": 0.15607506475000577
+    },
+    "vbe": {
+      "median": 0.15617132899998865,
+      "q1": 0.15550761550001369,
+      "q3": 0.15794744599999433
+    },
+    "vbe_over_plain": {
+      "median": 1.0122815407985262,
+      "q1": 0.9962439103960729,
+      "q3": 1.0275213222363646
+    }
+  },
+  "cpu_seconds": {
+    "plain": {
+      "median": 0.08433850000000032,
+      "q1": 0.08375225000000036,
+      "q3": 0.08523549999999985
+    },
+    "vbe": {
+      "median": 0.08627000000000007,
+      "q1": 0.08552449999999928,
+      "q3": 0.08708825000000042
+    },
+    "vbe_over_plain": {
+      "median": 1.024405179110036,
+      "q1": 1.0071429720307044,
+      "q3": 1.0402735470966684
+    }
+  }
+}

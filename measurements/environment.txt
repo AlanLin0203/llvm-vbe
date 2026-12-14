@@ -1,0 +1,11 @@
+Ubuntu 22.04.5 LTS
+Linux 6.18.33.2-microsoft-standard-WSL2 x86_64
+Model name:                              11th Gen Intel(R) Core(TM) i9-11900K @ 3.50GHz
+Ubuntu clang version 14.0.0-1ubuntu1.1
+14.0.0
+cmake version 3.22.1
+gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0
+aarch64_be-linux-musl-gcc (GCC) 11.2.1 20211120
+qemu-aarch64_be version 7.2.0 (Debian 1:7.2+dfsg-1~bpo11+2)
+VBE.so SHA-256: 3b882f3dc6d87fe809bd17696c5a00013bf0924ba1f80bb49ddda90e772963ff
+Timing process CPU affinity: 10

@@ -78,7 +78,7 @@ Expected output is `Checked 3 exact rules in 3 module(s): 0 unmatched, 0 ambiguo
 
 ## Diagnosing mixed pointer origins
 
-VBE diagnoses a mixed-order access when traced alternatives at a `select`, `phi` or pointer spill resolve to different orders. For a local spill, the analysis follows pointer stores reaching the load, including separate writes to constant-offset fields of a local aggregate. An unmarked alternative uses the configured fallback. If a clobber obscures a local pointer slot, the trace cannot assign a pointee order from the slot. With `-g`, the diagnostic can point to the C source location:
+VBE diagnoses a mixed-order access when traced alternatives at a `select`, `phi` or pointer spill resolve to different orders. For a local spill, the analysis follows pointer stores reaching the load, including separate writes to constant-offset fields of a local aggregate. An unmarked alternative uses the configured fallback. If a call may overwrite a local pointer slot, or the pointer reload itself is volatile or atomic, the trace may lack a proven source. The diagnostic `unresolved local pointer origin` applies to the dependent access, even when another branch has a known order. Use separate typed pointers with visible assignments or handle serialization explicitly at the boundary. With `-g`, the diagnostic can point to the C source location:
 
 ```text
 tests/public/boundaries.c:16:12: warning: VBE: ambiguous byte order at a mixed-endian pointer access
@@ -101,6 +101,7 @@ This table describes handling at the LLVM IR stage. A warning reports an observe
 | Unset `VBE_REGIONS`, missing or unreadable file | Warns. If unset, tries the current directory; an unreadable file leaves the rules empty with the built-in little-endian default. | Build error. Supply an explicit readable rule path. |
 | Unknown or malformed directive | Warns. Skips invalid directives and preserves a recognized prefix if the only problem is extra trailing tokens. | Build error. Fix the indicated line. |
 | Rule name absent from the supplied build or matched by multiple supplied modules | The separate symbol checker warns. The compiler pass runs per module. | Use the checker's own `--strict` with the relevant modules. |
+| Unresolved reload from a recognized local pointer slot | Warns and leaves dependent scalar accesses and transfers unchanged. | Build error. Make the reaching assignment visible or convert explicitly. |
 | Mixed orders reached by local tracing | Warns and leaves the access unchanged. | Build error. Separate accesses to differently ordered storage or fix the rules. |
 | Selected volatile or atomic access, or unsupported scalar, aggregate or vector value type | Warns and leaves the detected access unchanged. | Build error. Isolate device or synchronization operations. Inspect the source and IR for layout-sensitive accesses. |
 | Cross-order `llvm.memcpy` with unsupported length or element type, or with an unproven range | Warns and leaves the copy unchanged. | Build error. Use explicit serialization or a provably homogeneous scalar range. |

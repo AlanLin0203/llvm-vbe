@@ -446,11 +446,17 @@ static void classifyProv(Value *V, const LocalPointerOrigins &Origins,
     return;
   }
   if (auto *GEP = dyn_cast<GEPOperator>(V)) {
-    // Packed layouts supply big-endian evidence, subject to host-order rules.
-    if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType())) {
+    // A single GEP may index an array and a record field together.
+    // Preserve the same evidence as a chain of separate GEPs.
+    auto Record = [&](StructType *ST) {
       out.packed |= ST->isPacked();
       out.little |= isLittleStruct(*ST, T);
-    }
+    };
+    if (auto *ST = dyn_cast<StructType>(GEP->getSourceElementType()))
+      Record(ST);
+    for (auto It = gep_type_begin(GEP), End = gep_type_end(GEP); It != End; ++It)
+      if (auto *ST = It.getStructTypeOrNull())
+        Record(ST);
     classifyProv(GEP->getPointerOperand(), Origins, Seen, FuncBig, FuncLittle,
                  out, Depth + 1);
     return;
@@ -525,6 +531,10 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
   Prov p;
   SmallPtrSet<Value *, 16> Seen;
   classifyProv(Ptr, Origins, Seen, FuncBig, FuncLittle, p);
+  if (p.unresolved) {
+    diagnoseAccess(Access, "VBE: unresolved local pointer origin, access left unchanged");
+    return {false, "unresolved-host-fallback", true};
+  }
   if (p.mixed) {
     diagnoseAccess(Access, "VBE: ambiguous byte order at a mixed-endian pointer access");
     return {false, "mixed-host-fallback", true};

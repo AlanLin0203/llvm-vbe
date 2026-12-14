@@ -1,0 +1,10 @@
+-O0: VBE accepted 45/45 expected packets and rejected 8/8 malformed or unsupported inputs
+-O0: big-endian QEMU reference matched 53/53 cases
+-O1: VBE accepted 45/45 expected packets and rejected 8/8 malformed or unsupported inputs
+-O1: big-endian QEMU reference matched 53/53 cases
+-O2: VBE accepted 45/45 expected packets and rejected 8/8 malformed or unsupported inputs
+-O2: big-endian QEMU reference matched 53/53 cases
+-O3: VBE accepted 45/45 expected packets and rejected 8/8 malformed or unsupported inputs
+-O3: big-endian QEMU reference matched 53/53 cases
+-O1: VBE with ASan/UBSan accepted 45/45 expected packets and rejected 8/8 malformed or unsupported inputs
+GDB reached main at packet.c and the resumed process produced the expected output.

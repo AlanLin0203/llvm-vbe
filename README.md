@@ -2,6 +2,8 @@
 
 Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endian C storage into native little-endian programs. It is intended for host-side tests of source-available software and protocol code. The application must already be buildable for the host, including any needed adaptations to device interfaces or data layouts.
 
+Version 1.0.1 diagnoses unresolved reloads from recognized local pointer slots, including unresolved alternatives at joins. It also tracks packed fields and type exceptions through combined array and field indices. The [regression suite](tests/public/origins.py) checks both changes.
+
 ## Documentation
 
 - [Plugin source](src/VBE.cpp) and [CMake build target](CMakeLists.txt)
@@ -10,6 +12,8 @@ Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endia
 - [Region file reference](docs/regions.md) for grammar, precedence and conflict handling
 - [Telemetry example](examples/telemetry/README.md) for the public byte-level replay, optional big-endian reference, coverage and performance runs
 - [CCSDS primary-header example](examples/ccsds/README.md) for public protocol fixtures and native instrumentation
+- [Volatile field experiment](examples/volatile_field/README.md) for a complete 16-bit byte check
+- [Public measurements](measurements/) and [independent summary check](tools/check_measurements.py)
 - [Reproduction guide](docs/reproduction.md) for the expected test output, benchmark commands and public evidence map
 
 ## Quick start

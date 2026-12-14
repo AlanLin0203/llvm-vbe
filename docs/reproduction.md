@@ -14,18 +14,12 @@ The public inputs are synthetic. The telemetry, CCSDS primary-header and packed-
 
 ## Quick start
 
-The current tree keeps the plugin in `src/VBE.cpp` and the license in `LICENSE.txt`. The v1.0.0 archive keeps the same files at `VBE.cpp` and `Licence.txt`. Both layouts build from the repository root.
-
-Use x86-64 Linux and the LLVM 14 prerequisites in the [build guide](build.md). The [v1.0.0 source snapshot](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.0) matches the paper's reproduction package. For that snapshot and the extracted package, supply the LLVM header directory explicitly on systems without a global `llvm/` include directory:
-
-```sh
-export CPLUS_INCLUDE_PATH="$(llvm-config-14 --includedir)${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
-```
-
-The current CMake target obtains this directory from LLVM directly. For either version, run the following from the project root:
+Use x86-64 Linux with the LLVM 14 prerequisites in the [build guide](build.md). The [versioned source](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.1) includes the [measurement records](../measurements/). Run the following from the project root:
 
 ```sh
 bash tools/check_public.sh
+python3 tools/check_measurements.py
+bash tools/check_layout_change.sh build/VBE.so
 ```
 
 This builds a Release plugin and runs the public tests and a build-wide check of the example's named region rules. Each of the four optimization levels from `-O0` through `-O3` should print a line like this:
@@ -56,3 +50,12 @@ python3 tests/public/benchmark.py "$plugin" --opt-level=-O3
 ```
 
 The telemetry timings use twelve alternating pairs after warm-up. Each execution run consumes 550,000 requests. Use `--cpu 10` to select the logical CPU used for the original measurements when it is available. Without this option the runner picks the highest available logical CPU. The JSON records include individual samples and first quartile, median and third quartile. The packed-record benchmark checks the same bytes for manual and VBE variants and compares the generated code. Timing and memory numbers vary across hosts and tool builds. The optional plain comparison measures the application path that rejects the request magic before CRC and command processing.
+
+
+## Boundary tests and recorded outputs
+
+- `tests/public/origins.py` runs 24 local pointer checks (four origin cases, three operations, two defaults) and eight packed-array checks. The latter execute transformed IR with `lli-14` to compare memory bytes and the decoded value. The expected result is 32/32.
+- [Volatile field](../examples/volatile_field/README.md) gives the expected counts and optional reference command. These are synthetic single-threaded memory tests.
+- `tools/check_layout_change.sh` widens the accepted counter in a temporary copy. Each level should show a manual mismatch at reply 2 before the explicit conversion is updated. Both corrected implementations then match all 110 replies.
+- `tools/check_measurements.py` recalculates medians and inclusive quartiles from the twelve original pairs in each JSON file. Pass an optional measured binary path to compare its SHA-256. The script checks the recorded statistics independently of a new timing run.
+- `measurements/telemetry-report-O3.tsv` was produced with `VBE_STRICT=1 VBE_REPORT=1 VBE_REGIONS=examples/telemetry/telemetry.regions clang-14 -std=c11 -O3 -g -fno-lto -fpass-plugin=build/VBE.so -c examples/telemetry/wire.c -o wire.o` by redirecting stderr. Each row describes one pre-optimization site.

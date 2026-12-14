@@ -1,0 +1,101 @@
+{
+  "compiler": "Ubuntu clang version 14.0.0-1ubuntu1.1",
+  "kernel": "6.18.33.2-microsoft-standard-WSL2",
+  "build_flags": [
+    "-std=c11",
+    "-O3",
+    "-fno-lto"
+  ],
+  "cpu_affinity": 10,
+  "vbe_plugin_sha256": "3b882f3dc6d87fe809bd17696c5a00013bf0924ba1f80bb49ddda90e772963ff",
+  "input_sha256": "ab2088f3e73c722e2daf6e1c2e798259ef9f9dd0d7de3c013a1c181f40094115",
+  "records": 4096,
+  "record_size_bytes": 32,
+  "sweeps": 32767,
+  "records_processed_per_run": 134213632,
+  "unmeasured_warmup_runs_per_variant": 1,
+  "pair_order": "manual/vbe first; alternate every pair",
+  "clock": "CLOCK_PROCESS_CPUTIME_ID",
+  "expected_output_sha256": "ada1bd62f080eb7dc9ae9be3da2958cd9da077be7942a27caa575b70a519e0d1",
+  "kernel_text": {
+    "manual": {
+      "bytes": 133,
+      "sha256": "5962c81d335fe2d454413f67dc7bce00a3368c4767ad7ca5a8db946f3d35d122"
+    },
+    "vbe": {
+      "bytes": 133,
+      "sha256": "5962c81d335fe2d454413f67dc7bce00a3368c4767ad7ca5a8db946f3d35d122"
+    }
+  },
+  "paired_cpu_seconds": [
+    {
+      "manual": 0.206181951,
+      "vbe": 0.200407583
+    },
+    {
+      "vbe": 0.205205313,
+      "manual": 0.211806837
+    },
+    {
+      "manual": 0.210615763,
+      "vbe": 0.205289856
+    },
+    {
+      "vbe": 0.20379599,
+      "manual": 0.218442625
+    },
+    {
+      "manual": 0.20813886,
+      "vbe": 0.206634223
+    },
+    {
+      "vbe": 0.209600041,
+      "manual": 0.206438159
+    },
+    {
+      "manual": 0.206783371,
+      "vbe": 0.204220293
+    },
+    {
+      "vbe": 0.206080084,
+      "manual": 0.20120993
+    },
+    {
+      "manual": 0.200135253,
+      "vbe": 0.211793657
+    },
+    {
+      "vbe": 0.232750931,
+      "manual": 0.214070932
+    },
+    {
+      "manual": 0.197301029,
+      "vbe": 0.198598568
+    },
+    {
+      "vbe": 0.206805911,
+      "manual": 0.232060866
+    }
+  ],
+  "manual_cpu_seconds": {
+    "min": 0.197301029,
+    "q1": 0.20493894575,
+    "median": 0.20746111550000002,
+    "q3": 0.21237286075,
+    "max": 0.232060866
+  },
+  "vbe_cpu_seconds": {
+    "min": 0.198598568,
+    "q1": 0.20411421725,
+    "median": 0.20568497,
+    "q3": 0.2075044435,
+    "max": 0.232750931
+  },
+  "paired_vbe_to_manual_ratio": {
+    "min": 0.8911709870116575,
+    "q1": 0.9712034524158736,
+    "median": 0.9901880017171993,
+    "q3": 1.0175383585984972,
+    "max": 1.0872607916706787
+  }
+}

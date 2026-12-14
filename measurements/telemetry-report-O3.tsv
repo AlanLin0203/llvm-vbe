@@ -1,0 +1,13 @@
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	load	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	load	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	load	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	load	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	store	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	load	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	store	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	store	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	store	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	store	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	store	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	store	explicit-big	1
+VBE_REPORT	examples/telemetry/wire.c	telemetry_process	memcpy	dst=explicit-big;src=host-constant	1

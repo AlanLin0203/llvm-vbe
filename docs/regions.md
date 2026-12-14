@@ -25,8 +25,8 @@ The plugin warns about missing configuration, unreadable files, unknown directiv
 | `little SYMBOL` | Assigns host order to the global. It takes precedence over `global` and the legacy prefix for that symbol. |
 | `func SYMBOL` | Adds big-endian evidence when local address tracing reaches a pointer argument. Other accesses in the function follow the usual rules. |
 | `func-little SYMBOL` | Skips conversions and mixed-pointer diagnostics for accesses in the named function. It takes precedence over `func` for the same name. Module-level global initializer encoding is separate. |
-| `little-type SUBSTRING` | Adds host-order evidence when the traced `getelementptr` has a named LLVM structure as its source element type and the name contains the substring. |
-| `little-type-exact TYPE_NAME` | Adds host-order evidence for a named source structure type only when the complete IR name matches exactly. |
+| `little-type SUBSTRING` | Adds host-order evidence when the traced `getelementptr` traverses a named LLVM structure and the name contains the substring. |
+| `little-type-exact TYPE_NAME` | Adds host-order evidence for a named structure on this path only when the complete IR name matches exactly. |
 
 The complete rule file in the [telemetry example](../examples/telemetry/telemetry.regions) selects two wire objects and the function whose pointer parameters carry encoded wire buffers:
 
@@ -45,13 +45,13 @@ func-little host_adapter
 little-type-exact struct.HostConfig
 ```
 
-`little-type struct.HostConfig` can also match `struct.HostConfigShadow`. Use `little-type-exact struct.HostConfig` when only that named type should stay in host order. Legacy substring rules use literal, case-sensitive matching. Check named structure suffixes in the emitted IR after changing headers or compilers. The matcher examines encountered `getelementptr` instructions and constant expressions with a structure source type. Byte-address expressions and alias paths outside the local trace may provide no named structure.
+`little-type struct.HostConfig` can also match `struct.HostConfigShadow`. Use `little-type-exact struct.HostConfig` when only that named type should stay in host order. Legacy substring rules use literal, case-sensitive matching. Check named structure suffixes in the emitted IR after changing headers or compilers. The matcher examines encountered `getelementptr` instructions and constant expressions and checks both the source structure and structures indexed within an aggregate. Byte-address expressions and alias paths outside the local trace may provide no named structure.
 
 ## Precedence and traces
 
-Access classification first exempts functions named by `func-little`. The pass then walks the address within the current LLVM function, including supported casts, `getelementptr`, selected loads and pointer spills, and alternatives joined by `select` or `phi`. For a pointer loaded from a local slot or a constant-offset aggregate field, the pass uses the stores that can reach that load. A write to a different field does not define the loaded pointer. At an encountered `getelementptr`, a packed structure source type supplies big-endian evidence and a matching type name supplies host-order evidence. Packedness is a heuristic about representation. Check any host-order packed records explicitly.
+Access classification first exempts functions named by `func-little`. The pass then walks the address within the current LLVM function, including supported casts, `getelementptr`, selected loads and pointer spills, and alternatives joined by `select` or `phi`. For a pointer loaded from a local slot or a constant-offset aggregate field, the pass uses the stores that can reach that load. A write to a different field does not define the loaded pointer. At an encountered `getelementptr`, a packed source or indexed structure supplies big-endian evidence and a matching type name supplies host-order evidence. Packedness is a heuristic about representation. Check any host-order packed records explicitly.
 
-At a pointer join, VBE applies the usual classification and fallback to each traced alternative, then diagnoses disagreement. The classification priority is:
+For a recognized local slot whose reaching stores cannot be established, VBE warns and leaves the dependent access unchanged. Strict mode rejects it. This includes a join with such a path. For resolved alternatives at a pointer join, VBE applies the usual classification and fallback to each traced alternative, then diagnoses disagreement. The classification priority is:
 
 1. Host-order evidence from `little`, `little-type` or `little-type-exact`.
 2. A constant global without an explicit `global` directive. Its stored value is treated as a host-order constant.

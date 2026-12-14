@@ -1,0 +1,175 @@
+{
+  "optimization": "-O3",
+  "kernel": "6.18.33.2-microsoft-standard-WSL2",
+  "native_compiler": "Ubuntu clang version 14.0.0-1ubuntu1.1",
+  "reference_compiler": "aarch64_be-linux-musl-gcc (GCC) 11.2.1 20211120",
+  "emulator": "qemu-aarch64_be version 7.2.0 (Debian 1:7.2+dfsg-1~bpo11+2)",
+  "cpu_affinity": 10,
+  "warmup_per_variant": 1,
+  "alternating_pair_order": [
+    "vbe-first",
+    "qemu-first"
+  ],
+  "plugin_sha256": "3b882f3dc6d87fe809bd17696c5a00013bf0924ba1f80bb49ddda90e772963ff",
+  "request_sha256": "53a39fe6674970295acb3930f903aa286a28d363496d8bac64df6cd54addf359",
+  "expected_sha256": "56ab03d74a15e8c70c0797b8e1bfb7f268392acef563938c0de6451ba93c41ce",
+  "requests_per_run": 550000,
+  "input_bytes": 8800000,
+  "output_bytes": 15400000,
+  "pairs": [
+    {
+      "vbe": {
+        "wall_seconds": 0.1398608549999949,
+        "cpu_seconds": 0.12622599999999995
+      },
+      "qemu": {
+        "wall_seconds": 0.448345058000001,
+        "cpu_seconds": 0.417014
+      }
+    },
+    {
+      "qemu": {
+        "wall_seconds": 0.4372286450000047,
+        "cpu_seconds": 0.4121560000000001
+      },
+      "vbe": {
+        "wall_seconds": 0.1362543740000035,
+        "cpu_seconds": 0.12483300000000011
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.13554398600001605,
+        "cpu_seconds": 0.12491299999999975
+      },
+      "qemu": {
+        "wall_seconds": 0.4415745850000121,
+        "cpu_seconds": 0.4139550000000002
+      }
+    },
+    {
+      "qemu": {
+        "wall_seconds": 0.4351768770000035,
+        "cpu_seconds": 0.40921700000000005
+      },
+      "vbe": {
+        "wall_seconds": 0.13659003800000846,
+        "cpu_seconds": 0.12488799999999994
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.13673316599999907,
+        "cpu_seconds": 0.12503799999999998
+      },
+      "qemu": {
+        "wall_seconds": 0.438188853999975,
+        "cpu_seconds": 0.41242699999999977
+      }
+    },
+    {
+      "qemu": {
+        "wall_seconds": 0.438759790000006,
+        "cpu_seconds": 0.4097680000000001
+      },
+      "vbe": {
+        "wall_seconds": 0.13474504600000614,
+        "cpu_seconds": 0.12386800000000031
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.136263318999994,
+        "cpu_seconds": 0.1244059999999998
+      },
+      "qemu": {
+        "wall_seconds": 0.4473922909999999,
+        "cpu_seconds": 0.41922300000000023
+      }
+    },
+    {
+      "qemu": {
+        "wall_seconds": 0.482527000999994,
+        "cpu_seconds": 0.4440819999999994
+      },
+      "vbe": {
+        "wall_seconds": 0.14693853899999,
+        "cpu_seconds": 0.13264900000000007
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.14260755999998764,
+        "cpu_seconds": 0.12873599999999996
+      },
+      "qemu": {
+        "wall_seconds": 0.48640649899999744,
+        "cpu_seconds": 0.4493430000000001
+      }
+    },
+    {
+      "qemu": {
+        "wall_seconds": 0.4711821220000161,
+        "cpu_seconds": 0.43613399999999997
+      },
+      "vbe": {
+        "wall_seconds": 0.14358219899997948,
+        "cpu_seconds": 0.1285570000000001
+      }
+    },
+    {
+      "vbe": {
+        "wall_seconds": 0.14691090599998802,
+        "cpu_seconds": 0.13153099999999984
+      },
+      "qemu": {
+        "wall_seconds": 0.4473180520000142,
+        "cpu_seconds": 0.4198910000000002
+      }
+    },
+    {
+      "qemu": {
+        "wall_seconds": 0.43343661499997665,
+        "cpu_seconds": 0.4093270000000002
+      },
+      "vbe": {
+        "wall_seconds": 0.13574801799998681,
+        "cpu_seconds": 0.12411900000000031
+      }
+    }
+  ],
+  "wall_seconds": {
+    "vbe": {
+      "median": 0.13666160200000377,
+      "q1": 0.13612778499999934,
+      "q3": 0.1428512197499856
+    },
+    "qemu": {
+      "median": 0.44444631850001315,
+      "q1": 0.4379488017499824,
+      "q3": 0.4540543240000048
+    },
+    "qemu_over_vbe": {
+      "median": 3.2325683068171847,
+      "q1": 3.2017628867895445,
+      "q3": 3.2820375570038465
+    }
+  },
+  "cpu_seconds": {
+    "vbe": {
+      "median": 0.12497549999999986,
+      "q1": 0.12472625000000004,
+      "q3": 0.12860175000000007
+    },
+    "qemu": {
+      "median": 0.4154845000000001,
+      "q1": 0.4115590000000001,
+      "q3": 0.4239517500000001
+    },
+    "qemu_over_vbe": {
+      "median": 3.305905696625879,
+      "q1": 3.2982747898801277,
+      "q3": 3.353297497439664
+    }
+  }
+}
