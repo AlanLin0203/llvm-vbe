@@ -4,6 +4,7 @@ Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endia
 
 ## Documentation
 
+- [Plugin source](src/VBE.cpp) and [CMake build target](CMakeLists.txt)
 - [Build guide](docs/build.md) for LLVM 14 setup, version checks and the test suite
 - [Usage and CLI](docs/usage.md) for Clang, `opt`, diagnostics and transformation reports
 - [Region file reference](docs/regions.md) for grammar, precedence and conflict handling
@@ -53,4 +54,4 @@ Use the [issue tracker](https://github.com/AlanLin0203/llvm-vbe/issues) for comp
 
 ## License
 
-Apache-2.0 WITH LLVM-exception. See [Licence.txt](Licence.txt).
+Apache-2.0 WITH LLVM-exception. See [LICENSE.txt](LICENSE.txt).

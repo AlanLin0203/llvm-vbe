@@ -14,6 +14,8 @@ The public inputs are synthetic. The telemetry, CCSDS primary-header and packed-
 
 ## Quick start
 
+The current tree keeps the plugin in `src/VBE.cpp` and the license in `LICENSE.txt`. The v1.0.0 archive keeps the same files at `VBE.cpp` and `Licence.txt`. Both layouts build from the repository root.
+
 Use x86-64 Linux and the LLVM 14 prerequisites in the [build guide](build.md). The [v1.0.0 source snapshot](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.0) matches the paper's reproduction package. For that snapshot and the extracted package, supply the LLVM header directory explicitly on systems without a global `llvm/` include directory:
 
 ```sh
