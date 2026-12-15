@@ -14,7 +14,7 @@ The public inputs are synthetic. The telemetry, CCSDS primary-header and packed-
 
 ## Quick start
 
-Use x86-64 Linux with the LLVM 14 prerequisites in the [build guide](build.md). The [versioned source](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.1) includes the [measurement records](../measurements/). Run the following from the project root:
+Use x86-64 Linux with the LLVM 14 prerequisites in the [build guide](build.md). The [versioned source](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.2) includes the [measurement records](../measurements/). Run the following from the project root:
 
 ```sh
 bash tools/check_public.sh
@@ -54,6 +54,7 @@ The telemetry timings use twelve alternating pairs after warm-up. Each execution
 
 ## Boundary tests and recorded outputs
 
+- `tests/public/trace_depth.py` checks both defaults with opposing explicit global rules. The six scenarios, two modes and two rules give 24 checks. Each six-byte output contains the initial memory bytes, the decoded value in network order and the bytes written back. The test expects a diagnostic for truncated paths and a failed build in strict mode. In warning mode, a PASS on a truncated path means the diagnostic and unchanged access were observed. It does not imply that the value was decoded correctly.
 - `tests/public/origins.py` runs 24 local pointer checks (four origin cases, three operations, two defaults) and eight packed-array checks. The latter execute transformed IR with `lli-14` to compare memory bytes and the decoded value. The expected result is 32/32.
 - [Volatile field](../examples/volatile_field/README.md) gives the expected counts and optional reference command. These are synthetic single-threaded memory tests.
 - `tools/check_layout_change.sh` widens the accepted counter in a temporary copy. Each level should show a manual mismatch at reply 2 before the explicit conversion is updated. Both corrected implementations then match all 110 replies.

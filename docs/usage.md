@@ -101,6 +101,7 @@ This table describes handling at the LLVM IR stage. A warning reports an observe
 | Unset `VBE_REGIONS`, missing or unreadable file | Warns. If unset, tries the current directory; an unreadable file leaves the rules empty with the built-in little-endian default. | Build error. Supply an explicit readable rule path. |
 | Unknown or malformed directive | Warns. Skips invalid directives and preserves a recognized prefix if the only problem is extra trailing tokens. | Build error. Fix the indicated line. |
 | Rule name absent from the supplied build or matched by multiple supplied modules | The separate symbol checker warns. The compiler pass runs per module. | Use the checker's own `--strict` with the relevant modules. |
+| Pointer trace exceeds 12 edges | Warns and leaves a dependent access unchanged, including a join with a truncated path. | Build error. Simplify the address path or move decoding to an explicit boundary. |
 | Unresolved reload from a recognized local pointer slot | Warns and leaves dependent scalar accesses and transfers unchanged. | Build error. Make the reaching assignment visible or convert explicitly. |
 | Mixed orders reached by local tracing | Warns and leaves the access unchanged. | Build error. Separate accesses to differently ordered storage or fix the rules. |
 | Selected volatile or atomic access, or unsupported scalar, aggregate or vector value type | Warns and leaves the detected access unchanged. | Build error. Isolate device or synchronization operations. Inspect the source and IR for layout-sensitive accesses. |

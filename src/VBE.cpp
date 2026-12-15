@@ -308,6 +308,7 @@ struct Prov {
   bool logical = false;
   bool mixed = false;
   bool unresolved = false;
+  bool truncated = false;
 
   bool requiresSwap() const {
     return !(little || logical) && (big || packed || regions().defaultBig);
@@ -320,6 +321,7 @@ struct Prov {
     logical |= Other.logical;
     mixed |= Other.mixed;
     unresolved |= Other.unresolved;
+    truncated |= Other.truncated;
   }
 };
 
@@ -394,8 +396,13 @@ static LocalPointerOrigins collectLocalPointerOrigins(
 static void classifyProv(Value *V, const LocalPointerOrigins &Origins,
                          SmallPtrSetImpl<Value *> &Seen, bool FuncBig,
                          bool FuncLittle, Prov &out, unsigned Depth = 0) {
-  if (!V || Depth > 12)
+  if (!V)
     return;
+  // A partial trace may have missed a rule that overrides the default.
+  if (Depth > 12) {
+    out.truncated = true;
+    return;
+  }
   if (!Seen.insert(V).second) // Stop when a trace revisits a value.
     return;
   auto Leave = make_scope_exit([&] { Seen.erase(V); });
@@ -410,7 +417,7 @@ static void classifyProv(Value *V, const LocalPointerOrigins &Origins,
         continue;
       Prov Branch = Shared;
       classifyProv(Path, Origins, Seen, FuncBig, FuncLittle, Branch, Depth + 1);
-      if (!Branch.unresolved) {
+      if (!Branch.unresolved && !Branch.truncated) {
         const bool Swap = Branch.requiresSwap();
         BigPath |= Swap;
         LittlePath |= !Swap;
@@ -531,6 +538,10 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
   Prov p;
   SmallPtrSet<Value *, 16> Seen;
   classifyProv(Ptr, Origins, Seen, FuncBig, FuncLittle, p);
+  if (p.truncated) {
+    diagnoseAccess(Access, "VBE: pointer origin trace limit exceeded (12 edges), access left unchanged");
+    return {false, "trace-limit-host-fallback", true};
+  }
   if (p.unresolved) {
     diagnoseAccess(Access, "VBE: unresolved local pointer origin, access left unchanged");
     return {false, "unresolved-host-fallback", true};

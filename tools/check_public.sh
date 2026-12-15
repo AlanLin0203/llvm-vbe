@@ -9,6 +9,7 @@ cmake --build "$build_dir" --parallel
 plugin="$(realpath "$build_dir")/VBE.so"
 
 python3 tests/public/origins.py "$plugin"
+python3 tests/public/trace_depth.py "$plugin"
 python3 examples/volatile_field/volatile_field.py "$plugin"
 
 for opt in -O0 -O1 -O2 -O3; do
