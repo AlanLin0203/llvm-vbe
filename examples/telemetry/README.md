@@ -4,7 +4,7 @@ This self-contained example uses three C sources, `telemetry.h`, the two named w
 
 On x86-64 Linux, the plain build, the VBE build and the manual conversion build share the same frame processing, CRC, stream I/O and application code. The optional AArch64 big-endian reference uses the same sources. The plain x86 build is the negative control. VBE converts the selected record accesses, including a fixed-size copy from a native-order calibration constant into a packed reply field. The normal C struct used by the application remains native order. The use of packed structures requires GNU-compatible C extensions and 32-bit `float` and 64-bit `double` with IEEE-754 representation.
 
-## Reproducing the checks
+## Running the tests
 
 From the VBE source directory, with CMake and LLVM/Clang 14 installed:
 

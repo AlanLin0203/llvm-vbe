@@ -9,7 +9,7 @@ sudo apt-get install build-essential cmake llvm-14 llvm-14-dev llvm-14-tools \
     clang-14 python3 binutils
 ```
 
-From the source directory, build a Release plugin against the LLVM CMake configuration and record installed tool versions and the resulting hash:
+From the source directory, build a Release plugin against the LLVM CMake configuration:
 
 ```sh
 llvm-config-14 --version
@@ -18,10 +18,9 @@ cmake --version
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config-14 --cmakedir)"
 cmake --build build --parallel
 plugin="$PWD/build/VBE.so"
-sha256sum "$plugin"
 ```
 
-Check a distributed experiment binary against the digest for its revision in the reproduction package. A locally rebuilt plugin may have a different digest when the toolchain, CMake configuration or build inputs differ. The public tests check a local build's behavior.
+Run the following checks on the local build.
 
 ```sh
 for opt in -O0 -O1 -O2 -O3; do
@@ -33,9 +32,9 @@ VBE_REGIONS=/dev/null opt-14 -load-pass-plugin "$plugin" -passes=vbe \
 python3 examples/telemetry/run.py "$plugin"
 ```
 
-The repository's [LLVM 14 workflow](../.github/workflows/llvm14.yml) invokes `bash tools/check_public.sh`, which includes the commands above and checks the telemetry region symbols across all three modules. The [reproduction guide](reproduction.md) lists the expected outputs and benchmark commands.
+The repository's [LLVM 14 workflow](../.github/workflows/llvm14.yml) invokes `bash tools/check_public.sh`, which includes the commands above and checks the telemetry region symbols across all three modules.
 
-See the [telemetry example](../examples/telemetry/README.md) for replay and timing commands and the [reproduction guide](reproduction.md) for archived benchmarks.
+See the [telemetry example](../examples/telemetry/README.md) for replay and timing commands.
 
 ## Optional big-endian reference
 

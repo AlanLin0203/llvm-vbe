@@ -13,7 +13,6 @@ Use `VBE_STRICT=1` to reject uncertain pointer origins, including unresolved rel
 - [Telemetry example](examples/telemetry/README.md) for the public byte-level replay, optional big-endian reference, coverage and performance runs
 - [CCSDS primary-header example](examples/ccsds/README.md) for public protocol fixtures and native instrumentation
 - [Volatile field experiment](examples/volatile_field/README.md) for a complete 16-bit byte check
-- [Reproduction guide](docs/reproduction.md) for expected results and the [v1.0.3 measurement records](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.3/measurements)
 
 ## Quick start
 
@@ -53,7 +52,7 @@ The [LLVM pointer migration guide](https://llvm.org/docs/OpaquePointers.html) de
 
 The [CI workflow](.github/workflows/llvm14.yml) builds and runs public LLVM 14 checks. To run the same checks locally, use `bash tools/check_public.sh` from the source directory after installing the prerequisites. The optional QEMU reference and timing experiments can be run separately.
 
-Use the [issue tracker](https://github.com/AlanLin0203/llvm-vbe/issues) for compiler compatibility and reproducibility reports. Include the tool versions, optimization level, a minimal public fixture and any relevant report rows. For code changes, include a test if the change affects conversion or diagnostic behavior. Release snapshots should identify the exact Git revision, tested toolchain and artifact checksums.
+Use the [issue tracker](https://github.com/AlanLin0203/llvm-vbe/issues) for build problems and unexpected conversions. Include the tool versions, optimization level, a minimal example and any relevant report rows. For changes to conversion or diagnostic behavior, include a regression test.
 
 ## License
 
