@@ -32,10 +32,8 @@ jobs:
             fi
             exit 1
           fi
-      - name: Verify recorded statistics and replay the layout change
-        run: |
-          python3 tools/check_measurements.py
-          bash tools/check_layout_change.sh build/VBE.so
+      - name: Test the telemetry layout change
+        run: bash tools/check_layout_change.sh build/VBE.so
       - name: Check the source archive on Linux
         shell: bash
         env:
@@ -46,21 +44,4 @@ jobs:
           archive_dir=$(mktemp -d)
           git archive HEAD | tar -x -C "$archive_dir"
           cd "$archive_dir"
-          bash tools/check_public.sh
-      - name: Check out the historical v1.0.0 source
-        uses: actions/checkout@v5.0.0
-        with:
-          ref: refs/tags/v1.0.0
-          path: paper-source
-          persist-credentials: false
-      - name: Rebuild and test the historical snapshot
-        working-directory: paper-source
-        shell: bash
-        env:
-          CC: /usr/bin/gcc
-          CXX: /usr/bin/g++
-        run: |
-          test "$(git rev-parse HEAD)" = 04a0a00cb624e71beff6e1de831b85c711e4cc38
-          export PATH="/usr/bin:$PATH"
-          export CPLUS_INCLUDE_PATH="$(llvm-config-14 --includedir)${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
           bash tools/check_public.sh

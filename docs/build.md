@@ -35,7 +35,7 @@ python3 examples/telemetry/run.py "$plugin"
 
 The repository's [LLVM 14 workflow](../.github/workflows/llvm14.yml) invokes `bash tools/check_public.sh`, which includes the commands above and checks the telemetry region symbols across all three modules. The [reproduction guide](reproduction.md) lists the expected outputs and benchmark commands.
 
-The packed-record benchmark compares the generated code and process CPU time against explicit conversions. Run `python3 tests/public/benchmark.py "$plugin" --opt-level=-O3`. See the [telemetry example](../examples/telemetry/README.md) for reproducible replay and other measurements.
+See the [telemetry example](../examples/telemetry/README.md) for replay and timing commands and the [reproduction guide](reproduction.md) for archived benchmarks.
 
 ## Optional big-endian reference
 

@@ -2,11 +2,7 @@
 
 Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endian C storage into native little-endian programs. It is intended for host-side tests of source-available software and protocol code. The application must already be buildable for the host, including any needed adaptations to device interfaces or data layouts.
 
-Version 1.0.3 diagnoses a dependent access when a loaded pointer cannot be traced to one local slot. This includes [global pointers and selected slots](tests/public/pointer_containers.py). Strict builds reject such accesses. Warning builds retain the pointer-storage heuristic and can return an incorrect value. See the [diagnostic matrix](docs/usage.md#diagnostic-matrix) before using the plugin in a new port.
-
-Version 1.0.2 warns when an address trace needs more than 12 edges. Strict builds reject the affected access. See the [depth checks](tests/public/trace_depth.py) before relying on the configured default for indirect accesses.
-
-Version 1.0.1 diagnoses unresolved reloads from recognized local pointer slots, including unresolved alternatives at joins. It also tracks packed fields and type exceptions through combined array and field indices. The [regression suite](tests/public/origins.py) checks both changes.
+Use `VBE_STRICT=1` to reject uncertain pointer origins, including unresolved reloads and traces longer than 12 edges. In warning mode an access may still produce an incorrect value. Check the [diagnostic matrix](docs/usage.md#diagnostic-matrix) and test the interface bytes.
 
 ## Documentation
 
@@ -17,8 +13,7 @@ Version 1.0.1 diagnoses unresolved reloads from recognized local pointer slots, 
 - [Telemetry example](examples/telemetry/README.md) for the public byte-level replay, optional big-endian reference, coverage and performance runs
 - [CCSDS primary-header example](examples/ccsds/README.md) for public protocol fixtures and native instrumentation
 - [Volatile field experiment](examples/volatile_field/README.md) for a complete 16-bit byte check
-- [Public measurements](measurements/) and [independent summary check](tools/check_measurements.py)
-- [Reproduction guide](docs/reproduction.md) for the expected test output, benchmark commands and public evidence map
+- [Reproduction guide](docs/reproduction.md) for expected results and the [v1.0.3 measurement records](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.3/measurements)
 
 ## Quick start
 
@@ -58,7 +53,7 @@ The [LLVM pointer migration guide](https://llvm.org/docs/OpaquePointers.html) de
 
 The [CI workflow](.github/workflows/llvm14.yml) builds and runs public LLVM 14 checks. To run the same checks locally, use `bash tools/check_public.sh` from the source directory after installing the prerequisites. The optional QEMU reference and timing experiments can be run separately.
 
-Use the [issue tracker](https://github.com/AlanLin0203/llvm-vbe/issues) for compiler compatibility and reproducibility reports. Include the tool versions, optimization level, a minimal public fixture and any relevant report rows. For code changes, include a test if the change affects conversion or diagnostic behavior. Release snapshots should identify the exact Git revision, tested toolchain and artifact checksums. Keep a prior snapshot available when a tested artifact depends on it.
+Use the [issue tracker](https://github.com/AlanLin0203/llvm-vbe/issues) for compiler compatibility and reproducibility reports. Include the tool versions, optimization level, a minimal public fixture and any relevant report rows. For code changes, include a test if the change affects conversion or diagnostic behavior. Release snapshots should identify the exact Git revision, tested toolchain and artifact checksums.
 
 ## License
 

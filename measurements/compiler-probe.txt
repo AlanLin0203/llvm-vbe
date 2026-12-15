@@ -1,1 +1,0 @@
-GCC accepted scalar_storage_order. Clang 14 diagnosed it as an unknown attribute.
