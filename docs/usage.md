@@ -86,6 +86,8 @@ tests/public/boundaries.c:16:12: warning: VBE: ambiguous byte order at a mixed-e
 
 Warning mode leaves an ambiguous scalar access or transfer unchanged. This preserves the compiled host-order access, which can read or write the wrong bytes on a big-endian path. Inspect the origins in the source and IR. If different orders are intentional, separate the access by branch before joining the resulting computation values, or bring both sources to the same representation at an explicit interface. When a rule is wrong, correct it and replay a byte-level fixture for both branches.
 
+The `unresolved pointer load outside a single local slot` diagnostic can occur even on a host-order branch. For a global pointer to big-endian storage, selecting the pointee by name is insufficient if the access path loads that pointer from memory. Prefer direct references. Inspect the emitted IR and test non-symmetric values such as `0x1234` in both directions. See [these executable examples](../tests/public/pointer_containers.py).
+
 Only pointer merges can trigger a mixed-origin diagnostic. A function exemption suppresses its access diagnostics as well as its transformations. Review the pointed-to storage in a debug build when a diagnostic is unclear.
 
 ## Copying byte representations
@@ -101,6 +103,7 @@ This table describes handling at the LLVM IR stage. A warning reports an observe
 | Unset `VBE_REGIONS`, missing or unreadable file | Warns. If unset, tries the current directory; an unreadable file leaves the rules empty with the built-in little-endian default. | Build error. Supply an explicit readable rule path. |
 | Unknown or malformed directive | Warns. Skips invalid directives and preserves a recognized prefix if the only problem is extra trailing tokens. | Build error. Fix the indicated line. |
 | Rule name absent from the supplied build or matched by multiple supplied modules | The separate symbol checker warns. The compiler pass runs per module. | Use the checker's own `--strict` with the relevant modules. |
+| Pointer loaded from outside one identifiable local slot | Warns and uses the storage path of the pointer as a heuristic for its target. This can add or omit a swap. It includes global pointers and choices between local slot addresses. | Build error. Refer to the object directly or decode each branch before merging values. |
 | Pointer trace exceeds 12 edges | Warns and leaves a dependent access unchanged, including a join with a truncated path. | Build error. Simplify the address path or move decoding to an explicit boundary. |
 | Unresolved reload from a recognized local pointer slot | Warns and leaves dependent scalar accesses and transfers unchanged. | Build error. Make the reaching assignment visible or convert explicitly. |
 | Mixed orders reached by local tracing | Warns and leaves the access unchanged. | Build error. Separate accesses to differently ordered storage or fix the rules. |

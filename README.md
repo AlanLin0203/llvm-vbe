@@ -2,6 +2,8 @@
 
 Virtual Big-Endian (VBE) is an LLVM pass plugin for compiling selected big-endian C storage into native little-endian programs. It is intended for host-side tests of source-available software and protocol code. The application must already be buildable for the host, including any needed adaptations to device interfaces or data layouts.
 
+Version 1.0.3 diagnoses a dependent access when a loaded pointer cannot be traced to one local slot. This includes [global pointers and selected slots](tests/public/pointer_containers.py). Strict builds reject such accesses. Warning builds retain the pointer-storage heuristic and can return an incorrect value. See the [diagnostic matrix](docs/usage.md#diagnostic-matrix) before using the plugin in a new port.
+
 Version 1.0.2 warns when an address trace needs more than 12 edges. Strict builds reject the affected access. See the [depth checks](tests/public/trace_depth.py) before relying on the configured default for indirect accesses.
 
 Version 1.0.1 diagnoses unresolved reloads from recognized local pointer slots, including unresolved alternatives at joins. It also tracks packed fields and type exceptions through combined array and field indices. The [regression suite](tests/public/origins.py) checks both changes.

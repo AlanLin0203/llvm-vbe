@@ -14,7 +14,7 @@ The public inputs are synthetic. The telemetry, CCSDS primary-header and packed-
 
 ## Quick start
 
-Use x86-64 Linux with the LLVM 14 prerequisites in the [build guide](build.md). The [versioned source](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.2) includes the [measurement records](../measurements/). Run the following from the project root:
+Use x86-64 Linux with the LLVM 14 prerequisites in the [build guide](build.md). The [versioned source](https://github.com/AlanLin0203/llvm-vbe/tree/v1.0.3) includes the [measurement records](../measurements/). Run the following from the project root:
 
 ```sh
 bash tools/check_public.sh
@@ -54,6 +54,7 @@ The telemetry timings use twelve alternating pairs after warm-up. Each execution
 
 ## Boundary tests and recorded outputs
 
+- `tests/public/pointer_containers.py` contrasts direct references and a known local slot with a global pointer and a choice of slot addresses. It exercises both host and wire targets under two defaults and both warning and strict policies (32 checks). For successful builds the six bytes show the original storage, decoded value and new storage after writing 0x5678. For unproven targets, warning mode follows the storage address of the pointer. A wire result of `123434127856` under the little-endian default demonstrates the incorrect load and store that the diagnostic warns about. With a big-endian default the host target instead gives `341234125678`. Strict mode must reject both indirect forms for both targets, even if the heuristic happened to match. Direct access and a known slot should pass without diagnostics.
 - `tests/public/trace_depth.py` checks both defaults with opposing explicit global rules. The six scenarios, two modes and two rules give 24 checks. Each six-byte output contains the initial memory bytes, the decoded value in network order and the bytes written back. The test expects a diagnostic for truncated paths and a failed build in strict mode. In warning mode, a PASS on a truncated path means the diagnostic and unchanged access were observed. It does not imply that the value was decoded correctly.
 - `tests/public/origins.py` runs 24 local pointer checks (four origin cases, three operations, two defaults) and eight packed-array checks. The latter execute transformed IR with `lli-14` to compare memory bytes and the decoded value. The expected result is 32/32.
 - [Volatile field](../examples/volatile_field/README.md) gives the expected counts and optional reference command. These are synthetic single-threaded memory tests.

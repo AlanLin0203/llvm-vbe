@@ -309,6 +309,7 @@ struct Prov {
   bool mixed = false;
   bool unresolved = false;
   bool truncated = false;
+  bool indirect = false;
 
   bool requiresSwap() const {
     return !(little || logical) && (big || packed || regions().defaultBig);
@@ -322,6 +323,7 @@ struct Prov {
     mixed |= Other.mixed;
     unresolved |= Other.unresolved;
     truncated |= Other.truncated;
+    indirect |= Other.indirect;
   }
 };
 
@@ -509,6 +511,10 @@ static void classifyProv(Value *V, const LocalPointerOrigins &Origins,
         MergePaths(Local->second);
       return;
     }
+    // The pointer container does not prove the pointee's representation.
+    // Keep the previous inference for warning builds and flag it at the
+    // dependent access so strict builds cannot silently rely on it.
+    out.indirect = true;
     classifyProv(LI->getPointerOperand(), Origins, Seen, FuncBig, FuncLittle,
                  out, Depth + 1);
     return;
@@ -550,6 +556,9 @@ static AccessOrder classifyAccess(Instruction &Access, Value *Ptr,
     diagnoseAccess(Access, "VBE: ambiguous byte order at a mixed-endian pointer access");
     return {false, "mixed-host-fallback", true};
   }
+  if (p.indirect)
+    diagnoseAccess(Access, "VBE: unresolved pointer load outside a single local slot, "
+                           "pointee order inferred from pointer storage in warning mode");
   if (p.little)
     return {false, "little-exception"};
   if (p.logical)
